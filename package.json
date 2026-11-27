@@ -1,7 +1,8 @@
 {
-  "name": "react-example",
+  "name": "pandabet",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Plataforma cuantitativa multimodelo para mercados de totales y detección de valor (+EV).",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
