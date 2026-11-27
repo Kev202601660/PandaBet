@@ -151,12 +151,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderNavContent = (isFloatingDesktop: boolean) => (
     <div
-      className={`flex h-full flex-col glass-surface border-r border-slate-900/[0.08] dark:border-white/[0.08] ${
-        isFloatingDesktop ? 'bg-white/92 dark:bg-[#0d0f11]/92 shadow-2xl' : ''
+      className={`dark flex h-full flex-col bg-[#141517] text-slate-100 border-r border-white/[0.08] ${
+        isFloatingDesktop ? 'shadow-2xl' : ''
       }`}
     >
       {/* Brand Zone */}
-      <div className="flex h-16 items-center justify-between px-6 border-b border-slate-900/[0.08] dark:border-white/[0.08] shrink-0">
+      <div className="flex h-16 items-center justify-between px-6 bg-[#141517] border-b border-white/[0.08] shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -205,7 +205,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Unified Single-Column Scrollable Sidebar Body */}
-      <div className="flex-1 overflow-y-auto overflow-x-visible px-4 py-4 flex flex-col gap-4">
+      <div className="flex-1 overflow-y-auto overflow-x-visible px-4 py-4 flex flex-col gap-4 bg-[#141517]">
         {/* Primary Workspace Navigation */}
         <nav aria-label="Navegación principal" className="flex flex-col gap-2 overflow-visible">
           {NAV_ITEMS.map((item) => {
