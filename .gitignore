@@ -30,7 +30,8 @@ firebase-debug.log*
 firestore-debug.log*
 ui-debug.log*
 
-# Firebase & tooling caches
+# Tooling & deploy caches
+.vercel
 .firebase/
 .cache/
 .vite/

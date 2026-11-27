@@ -1850,17 +1850,16 @@ function applyMarketTick(): LiveMatch[] {
   return updatedMatches;
 }
 
-async function startServer() {
+const IS_VERCEL = Boolean(process.env.VERCEL);
+
+export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
 
-  // Seed instantly so port 3000 responds immediately, then enrich with live ESPN / Odds API in background
-  cachedMatches = buildCuratedSlate(new Set<SportId>(['soccer', 'nba', 'nhl', 'football']));
-  void loadLiveMarkets(true).catch(() => {});
-
-  setInterval(() => {
-    applyMarketTick();
-  }, 12_000);
+  // Seed instantly so responses are immediate even before upstream ESPN/Odds API finishes
+  if (cachedMatches.length === 0) {
+    cachedMatches = buildCuratedSlate(new Set<SportId>(['soccer', 'nba', 'nhl', 'football']));
+  }
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -1923,6 +1922,12 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     });
     res.write(`data: ${initPayload}\n\n`);
+
+    // On Vercel serverless functions, close cleanly after sending the initial snapshot
+    if (IS_VERCEL) {
+      res.end();
+      return;
+    }
 
     sseClients.add(res);
     req.on('close', () => {
@@ -2347,6 +2352,21 @@ async function startServer() {
     }
   });
 
+  return app;
+}
+
+export const apiApp = createApiApp();
+export default apiApp;
+
+async function startServer() {
+  const app = apiApp;
+
+  // Enrich with live ESPN / Odds API in background on long-running server
+  void loadLiveMarkets(true).catch(() => {});
+  setInterval(() => {
+    applyMarketTick();
+  }, 12_000);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2422,7 +2442,9 @@ export class ErrorOverlay extends HTMLElement {}
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start PandaBet server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start PandaBet server:', err);
+    process.exit(1);
+  });
+}

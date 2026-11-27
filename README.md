@@ -84,6 +84,13 @@ NODE_ENV=production npm start
 - `POST /api/model/evaluate` — Evaluación remota de parámetros del Laboratorio de Modelos.
 - `POST /api/bets/settle` — Liquidación automática de apuestas pendientes contra marcadores finales.
 
+## Despliegue en Vercel
+
+El proyecto incluye `vercel.json` y el punto de entrada serverless `api/index.ts` configurados para servir el frontend compilado en `dist/` y todas las rutas `/api/*` en Vercel Functions:
+
+1. Importa tu repositorio de GitHub desde [vercel.com/new](https://vercel.com/new) (o ejecuta `vercel` localmente tras iniciar sesión con `vercel login`).
+2. *(Opcional)* Agrega `ODDS_API_KEY` en **Project Settings → Environment Variables**. Si no se define, el backend consulta automáticamente los datos en vivo de ESPN.
+
 ## Licencia
 
 Distribuido bajo la licencia [MIT](./LICENSE).
