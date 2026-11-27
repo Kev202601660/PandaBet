@@ -5,13 +5,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeTotalsDistribution } from './src/lib/dixonColes.ts';
+import {
+  bootstrapWorkspaceInNeon,
+  deleteBetInNeon,
+  isNeonConfigured,
+  loadWorkspaceFromNeon,
+  replaceParlayLegsInNeon,
+  sanitizeAlertSettings,
+  sanitizeBankrollConfig,
+  sanitizeBetRecord,
+  sanitizeParlayLeg,
+  saveSettingsInNeon,
+  settleBetInNeon,
+  upsertBetInNeon,
+} from './server/neonDb.ts';
 import type {
+  BetRecord,
+  BetStatus,
   FinishedAuditMatch,
   FormResult,
   LiveMatch,
   MarketLine,
   MatchMlFeatures,
   ModelType,
+  ParlayLeg,
   SportId,
 } from './src/types/quant.ts';
 
@@ -1854,7 +1871,7 @@ const IS_VERCEL = Boolean(process.env.VERCEL);
 
 export function createApiApp() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
 
   // Seed instantly so responses are immediate even before upstream ESPN/Odds API finishes
   if (cachedMatches.length === 0) {
@@ -1866,6 +1883,7 @@ export function createApiApp() {
       ok: true,
       feedSource: activeFeedSource,
       hasOddsApiKey: Boolean(process.env.ODDS_API_KEY?.trim()),
+      hasDatabase: isNeonConfigured(),
       cachedMatches: cachedMatches.length,
       updatedAt: new Date(lastUpstreamFetch || Date.now()).toISOString(),
     });
@@ -2349,6 +2367,273 @@ export function createApiApp() {
       });
     } catch {
       res.status(500).json({ error: 'No se pudieron cargar los resultados oficiales.' });
+    }
+  });
+
+  // ============================================================================
+  // Neon PostgreSQL Persistence API (/api/db/*)
+  // Uses process.env.DATABASE_URL || process.env.POSTGRES_URL server-side only.
+  // ============================================================================
+  const BET_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,120}$/;
+  const ALLOWED_SETTLE_STATUSES = new Set<Exclude<BetStatus, 'pending'>>(['won', 'lost', 'void']);
+  const ALLOWED_DB_MODELS = new Set<ModelType>([
+    'bivariate-poisson-xg-elo',
+    'dixon-coles',
+    'negative-binomial',
+    'ml-gbdt',
+    'ensemble',
+  ]);
+
+  app.get('/api/db/workspace', async (_req: Request, res: Response) => {
+    try {
+      const snapshot = await loadWorkspaceFromNeon();
+      res.json(snapshot);
+    } catch {
+      console.error('[NeonDB] Failed to load workspace snapshot');
+      res.status(503).json({
+        enabled: false,
+        bets: [],
+        parlayLegs: [],
+        settings: null,
+        error: 'Base de datos temporalmente no disponible.',
+      });
+    }
+  });
+
+  app.post('/api/db/bootstrap', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const bets = Array.isArray(body.bets)
+        ? body.bets
+            .slice(0, 500)
+            .map(sanitizeBetRecord)
+            .filter((b): b is BetRecord => b !== null)
+        : [];
+      const parlayLegs = Array.isArray(body.parlayLegs)
+        ? body.parlayLegs
+            .slice(0, 10)
+            .map(sanitizeParlayLeg)
+            .filter((l): l is ParlayLeg => l !== null)
+        : [];
+      const bankrollConfig = sanitizeBankrollConfig(body.bankrollConfig);
+      const alertSettings = sanitizeAlertSettings(body.alertSettings);
+
+      if (!bankrollConfig || !alertSettings) {
+        res.status(400).json({ error: 'Configuración de workspace inválida.' });
+        return;
+      }
+
+      const theme = body.theme === 'light' ? 'light' : 'dark';
+      const activeModel = ALLOWED_DB_MODELS.has(body.activeModel as ModelType)
+        ? (body.activeModel as ModelType)
+        : 'bivariate-poisson-xg-elo';
+
+      await bootstrapWorkspaceInNeon({
+        bets,
+        parlayLegs,
+        theme,
+        activeModel,
+        bankrollConfig,
+        alertSettings,
+      });
+
+      res.json({ ok: true, enabled: true, migratedBets: bets.length });
+    } catch {
+      console.error('[NeonDB] Failed to bootstrap workspace');
+      res.status(503).json({ error: 'No se pudo inicializar el workspace en la base de datos.' });
+    }
+  });
+
+  app.post('/api/db/bets', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const bet = sanitizeBetRecord(req.body);
+      if (!bet) {
+        res.status(400).json({ error: 'Registro de apuesta inválido.' });
+        return;
+      }
+      await upsertBetInNeon(bet);
+      res.json({ ok: true, id: bet.id });
+    } catch {
+      console.error('[NeonDB] Failed to save bet');
+      res.status(503).json({ error: 'No se pudo guardar la apuesta.' });
+    }
+  });
+
+  app.post('/api/db/bets/settle-batch', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const rawUpdates = Array.isArray(req.body?.updates) ? req.body.updates.slice(0, 200) : [];
+      if (rawUpdates.length === 0) {
+        res.json({ ok: true, updated: 0 });
+        return;
+      }
+
+      let updated = 0;
+      for (const item of rawUpdates) {
+        if (!item || typeof item !== 'object') continue;
+        const r = item as Record<string, unknown>;
+        const betId = typeof r.betId === 'string' ? r.betId.trim() : '';
+        const status = r.status as Exclude<BetStatus, 'pending'>;
+        const pnl = Number(r.pnl);
+        if (!BET_ID_PATTERN.test(betId) || !ALLOWED_SETTLE_STATUSES.has(status) || !Number.isFinite(pnl)) {
+          continue;
+        }
+        const closingOddsRaw = r.closingOdds !== undefined ? Number(r.closingOdds) : undefined;
+        const closingOdds =
+          closingOddsRaw !== undefined && Number.isFinite(closingOddsRaw) && closingOddsRaw >= 1.01 && closingOddsRaw <= 1000
+            ? closingOddsRaw
+            : undefined;
+        const finalScore =
+          typeof r.finalScore === 'string' && r.finalScore.trim().length > 0
+            ? r.finalScore.trim().slice(0, 40)
+            : undefined;
+
+        await settleBetInNeon(betId, {
+          status,
+          pnl: clamp(pnl, -1_000_000, 10_000_000),
+          closingOdds,
+          finalScore,
+        });
+        updated++;
+      }
+
+      res.json({ ok: true, updated });
+    } catch {
+      console.error('[NeonDB] Failed to batch-settle bets');
+      res.status(503).json({ error: 'No se pudieron liquidar las apuestas en lote.' });
+    }
+  });
+
+  app.patch('/api/db/bets/:id', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const betId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!BET_ID_PATTERN.test(betId)) {
+        res.status(400).json({ error: 'Identificador de apuesta inválido.' });
+        return;
+      }
+
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const status = body.status as Exclude<BetStatus, 'pending'>;
+      const pnl = Number(body.pnl);
+      if (!ALLOWED_SETTLE_STATUSES.has(status) || !Number.isFinite(pnl)) {
+        res.status(400).json({ error: 'Datos de liquidación inválidos.' });
+        return;
+      }
+
+      const closingOddsRaw = body.closingOdds !== undefined ? Number(body.closingOdds) : undefined;
+      const closingOdds =
+        closingOddsRaw !== undefined && Number.isFinite(closingOddsRaw) && closingOddsRaw >= 1.01 && closingOddsRaw <= 1000
+          ? closingOddsRaw
+          : undefined;
+      const finalScore =
+        typeof body.finalScore === 'string' && body.finalScore.trim().length > 0
+          ? body.finalScore.trim().slice(0, 40)
+          : undefined;
+
+      await settleBetInNeon(betId, {
+        status,
+        pnl: clamp(pnl, -1_000_000, 10_000_000),
+        closingOdds,
+        finalScore,
+      });
+
+      res.json({ ok: true });
+    } catch {
+      console.error('[NeonDB] Failed to settle bet');
+      res.status(503).json({ error: 'No se pudo actualizar la apuesta.' });
+    }
+  });
+
+  app.delete('/api/db/bets/:id', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const betId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!BET_ID_PATTERN.test(betId)) {
+        res.status(400).json({ error: 'Identificador de apuesta inválido.' });
+        return;
+      }
+      await deleteBetInNeon(betId);
+      res.json({ ok: true });
+    } catch {
+      console.error('[NeonDB] Failed to delete bet');
+      res.status(503).json({ error: 'No se pudo eliminar la apuesta.' });
+    }
+  });
+
+  app.put('/api/db/settings', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const bankrollConfig = sanitizeBankrollConfig(body.bankrollConfig);
+      const alertSettings = sanitizeAlertSettings(body.alertSettings);
+      if (!bankrollConfig || !alertSettings) {
+        res.status(400).json({ error: 'Parámetros de configuración inválidos.' });
+        return;
+      }
+
+      const theme = body.theme === 'light' ? 'light' : 'dark';
+      const activeModel = ALLOWED_DB_MODELS.has(body.activeModel as ModelType)
+        ? (body.activeModel as ModelType)
+        : 'bivariate-poisson-xg-elo';
+
+      await saveSettingsInNeon({
+        theme,
+        activeModel,
+        bankrollConfig,
+        alertSettings,
+      });
+      res.json({ ok: true });
+    } catch {
+      console.error('[NeonDB] Failed to save settings');
+      res.status(503).json({ error: 'No se pudo guardar la configuración.' });
+    }
+  });
+
+  app.put('/api/db/parlay', async (req: Request, res: Response) => {
+    if (!isNeonConfigured()) {
+      res.json({ ok: false, enabled: false });
+      return;
+    }
+    try {
+      const rawLegs = Array.isArray(req.body?.legs) ? req.body.legs.slice(0, 10) : [];
+      const legs = rawLegs
+        .map(sanitizeParlayLeg)
+        .filter((l: ParlayLeg | null): l is ParlayLeg => l !== null);
+      await replaceParlayLegsInNeon(legs);
+      res.json({ ok: true, count: legs.length });
+    } catch {
+      console.error('[NeonDB] Failed to save parlay legs');
+      res.status(503).json({ error: 'No se pudo guardar la combinada.' });
     }
   });
 

@@ -15,12 +15,12 @@ Plataforma web full-stack de análisis cuantitativo para mercados de totales y d
   - **Simulador Manual** interactivo con ajuste de $\lambda$, Elo, $\lambda_3$, $\rho$, $\alpha$ y variables ML.
 - **Cartelera en vivo y Combinadas**: ingesta automática desde ESPN (y soporte opcional para The Odds API), matriz de marcadores exactos y cálculo de combinadas con correlación en el mismo partido.
 - **Auditoría y Estadísticas**: evaluación retrospectiva de modelos (Yield, Brier Score, CLV y acierto) con gráficos interactivos en **D3** y **Recharts**.
-- **Gestión de Bankroll y Reportes PDF**: criterio de Kelly fraccional, liquidación automática con marcadores reales, persistencia local en el navegador y exportación mensual en PDF.
+- **Gestión de Bankroll y Reportes PDF**: criterio de Kelly fraccional, liquidación automática con marcadores reales, persistencia en **Neon PostgreSQL** (con respaldo local automático) y exportación mensual en PDF.
 
 ## Stack tecnológico
 
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Recharts, D3, Lucide Icons, jsPDF
-- **Backend**: Express (`server.ts`) con middleware de Vite en desarrollo y servicio estático de `dist/` en producción
+- **Backend**: Express (`server.ts`) con middleware de Vite en desarrollo, servicio estático de `dist/` en producción y persistencia en Neon PostgreSQL (`@neondatabase/serverless`)
 
 ## Inicio rápido
 
@@ -45,6 +45,7 @@ cp .env.example .env
 | `PORT` | No | Puerto del servidor Express (por defecto `3000`). |
 | `NODE_ENV` | No | `development` o `production`. |
 | `ODDS_API_KEY` | No | Clave opcional de [The Odds API](https://the-odds-api.com). Si se omite, el servidor usa datos en vivo de ESPN automáticamente. |
+| `DATABASE_URL` | No | Cadena de conexión de **Neon PostgreSQL** (también detecta `POSTGRES_URL` en Vercel). Crea las tablas automáticamente y sincroniza historial, bankroll, alertas y combinadas entre dispositivos. |
 | `APP_URL` | No | URL pública de despliegue. |
 
 ### 3. Ejecutar en desarrollo
@@ -82,14 +83,16 @@ NODE_ENV=production npm start
 - `GET /api/markets` — Cartelera en vivo con parámetros cuantitativos y líneas de mercado.
 - `GET /api/results/audit` — Partidos finalizados reales para auditoría de modelos.
 - `POST /api/model/evaluate` — Evaluación remota de parámetros del Laboratorio de Modelos.
-- `POST /api/bets/settle` — Liquidación automática de apuestas pendientes contra marcadores finales.
+- `POST /api/settlements/check` — Liquidación automática de apuestas pendientes contra marcadores finales.
+- `GET /api/db/workspace` · `POST /api/db/bets` · `PATCH /api/db/bets/:id` · `DELETE /api/db/bets/:id` · `PUT /api/db/settings` · `PUT /api/db/parlay` — Persistencia sincronizada en Neon PostgreSQL.
 
 ## Despliegue en Vercel
 
 El proyecto incluye `vercel.json` y el punto de entrada serverless `api/index.ts` configurados para servir el frontend compilado en `dist/` y todas las rutas `/api/*` en Vercel Functions:
 
 1. Importa tu repositorio de GitHub desde [vercel.com/new](https://vercel.com/new) (o ejecuta `vercel` localmente tras iniciar sesión con `vercel login`).
-2. *(Opcional)* Agrega `ODDS_API_KEY` en **Project Settings → Environment Variables**. Si no se define, el backend consulta automáticamente los datos en vivo de ESPN.
+2. *(Recomendado)* Conecta una base de datos **Neon Postgres** desde **Vercel Storage** para inyectar `DATABASE_URL` automáticamente y sincronizar apuestas, bankroll y preferencias entre todos tus dispositivos.
+3. *(Opcional)* Agrega `ODDS_API_KEY` en **Project Settings → Environment Variables**. Si no se define, el backend consulta automáticamente los datos en vivo de ESPN.
 
 ## Licencia
 

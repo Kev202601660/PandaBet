@@ -347,10 +347,12 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
+  width: 100%;
   min-width: 44px;
-  min-height: 48px;
-  height: 54px;
+  min-height: 44px;
+  height: 46px;
+  padding: 0 6px;
   border-radius: 9999px;
   color: #d4d4d8;
   font-size: 11px;
@@ -369,9 +371,7 @@
 }
 
 .liquid-glass-item-active {
-  height: 66px;
-  margin-top: -2px;
-  margin-bottom: -2px;
+  height: 46px;
   border-radius: 9999px;
   background: linear-gradient(
     180deg,
@@ -384,7 +384,6 @@
     inset 0 1.5px 1px rgba(255, 255, 255, 0.45);
   color: #abf43f;
   font-weight: 600;
-  transform: translateY(-1px);
 }
 
 .mobile-drawer-backdrop {

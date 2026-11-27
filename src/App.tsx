@@ -20,6 +20,16 @@ import {
   getShortOffsetLabel,
   resolveIanaTimeZone,
 } from './lib/timezone.ts';
+import {
+  bootstrapWorkspaceDb,
+  deleteBetFromDb,
+  fetchWorkspaceDb,
+  saveBetToDb,
+  saveParlayLegsToDb,
+  saveSettingsToDb,
+  settleBetInDb,
+  settleBetsBatchInDb,
+} from './lib/workspaceApi.ts';
 import { MODEL_META } from './types/quant.ts';
 import type {
   AlertItem,
@@ -263,21 +273,124 @@ export default function App() {
 
   const alertedPickKeysRef = useRef<Set<string>>(new Set());
 
+  // Neon PostgreSQL persistence sync (gracefully falls back to localStorage when unconfigured)
+  const dbEnabledRef = useRef<boolean>(false);
+  const settingsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const betsRef = useRef<BetRecord[]>(bets);
+  betsRef.current = bets;
+  const parlayLegsRef = useRef<ParlayLeg[]>(parlayLegs);
+  parlayLegsRef.current = parlayLegs;
+  const settingsRef = useRef({
+    theme,
+    activeModel,
+    bankrollConfig,
+    alertSettings,
+  });
+  settingsRef.current = {
+    theme,
+    activeModel,
+    bankrollConfig,
+    alertSettings,
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const remote = await fetchWorkspaceDb();
+        if (cancelled || !remote.enabled) return;
+
+        dbEnabledRef.current = true;
+        const localBets = betsRef.current;
+        const localParlay = parlayLegsRef.current;
+        const localSettings = settingsRef.current;
+
+        if (remote.bets.length > 0) {
+          setBets(remote.bets);
+        }
+        if (remote.settings) {
+          setTheme(remote.settings.theme);
+          setActiveModel(remote.settings.activeModel);
+          setBankrollConfig(remote.settings.bankrollConfig);
+          setAlertSettings(remote.settings.alertSettings);
+        }
+        if (remote.parlayLegs.length > 0) {
+          setParlayLegs(remote.parlayLegs);
+        }
+
+        if (remote.bets.length === 0 || !remote.settings) {
+          await bootstrapWorkspaceDb({
+            bets: remote.bets.length > 0 ? remote.bets : localBets,
+            parlayLegs: remote.parlayLegs.length > 0 ? remote.parlayLegs : localParlay,
+            theme: remote.settings?.theme ?? localSettings.theme,
+            activeModel: remote.settings?.activeModel ?? localSettings.activeModel,
+            bankrollConfig: remote.settings?.bankrollConfig ?? localSettings.bankrollConfig,
+            alertSettings: remote.settings?.alertSettings ?? localSettings.alertSettings,
+          });
+        }
+      } catch {
+        // Keep localStorage persistence seamlessly when DB is unavailable
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (settingsSyncTimerRef.current) {
+        clearTimeout(settingsSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleSettingsSync = useCallback(
+    (
+      overrides: Partial<{
+        theme: 'dark' | 'light';
+        activeModel: ModelType;
+        bankrollConfig: BankrollConfig;
+        alertSettings: AlertSettings;
+      }>
+    ) => {
+      if (!dbEnabledRef.current) return;
+      const nextPayload = { ...settingsRef.current, ...overrides };
+      if (settingsSyncTimerRef.current) {
+        clearTimeout(settingsSyncTimerRef.current);
+      }
+      settingsSyncTimerRef.current = setTimeout(() => {
+        void saveSettingsToDb(nextPayload).catch(() => {});
+      }, 350);
+    },
+    []
+  );
+
   const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+    const nextTheme = settingsRef.current.theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    scheduleSettingsSync({ theme: nextTheme });
+  }, [scheduleSettingsSync]);
 
-  const handleChangeActiveModel = useCallback((model: ModelType) => {
-    setActiveModel(model);
-  }, []);
+  const handleChangeActiveModel = useCallback(
+    (model: ModelType) => {
+      setActiveModel(model);
+      scheduleSettingsSync({ activeModel: model });
+    },
+    [scheduleSettingsSync]
+  );
 
-  const handleUpdateBankrollConfig = useCallback((next: BankrollConfig) => {
-    setBankrollConfig(next);
-  }, []);
+  const handleUpdateBankrollConfig = useCallback(
+    (next: BankrollConfig) => {
+      setBankrollConfig(next);
+      scheduleSettingsSync({ bankrollConfig: next });
+    },
+    [scheduleSettingsSync]
+  );
 
-  const handleUpdateAlertSettings = useCallback((next: AlertSettings) => {
-    setAlertSettings(next);
-  }, []);
+  const handleUpdateAlertSettings = useCallback(
+    (next: AlertSettings) => {
+      setAlertSettings(next);
+      scheduleSettingsSync({ alertSettings: next });
+    },
+    [scheduleSettingsSync]
+  );
 
   const evaluatedPicks = useMemo(
     () => evaluateAllMatches(matches, activeModel, currentBankroll, bankrollConfig),
@@ -451,6 +564,9 @@ export default function App() {
 
   const persistNewBet = useCallback((newRecord: BetRecord) => {
     setBets((prev) => [newRecord, ...prev]);
+    if (dbEnabledRef.current) {
+      void saveBetToDb(newRecord).catch(() => {});
+    }
   }, []);
 
   const handlePlaceBet = (pick: EvaluatedPick, customStake?: number) => {
@@ -525,22 +641,32 @@ export default function App() {
   };
 
   const handleToggleParlayLeg = useCallback((leg: ParlayLeg) => {
-    setParlayLegs((prev) => {
-      const exists = prev.some((item) => item.id === leg.id);
-      if (exists) {
-        return prev.filter((item) => item.id !== leg.id);
-      }
-      if (prev.length >= 10) return prev;
-      return [...prev, leg].slice(0, 10);
-    });
+    const prev = parlayLegsRef.current;
+    const exists = prev.some((item) => item.id === leg.id);
+    const next = exists
+      ? prev.filter((item) => item.id !== leg.id)
+      : prev.length >= 10
+        ? prev
+        : [...prev, leg].slice(0, 10);
+    setParlayLegs(next);
+    if (dbEnabledRef.current && next !== prev) {
+      void saveParlayLegsToDb(next).catch(() => {});
+    }
   }, []);
 
   const handleRemoveParlayLeg = useCallback((legId: string) => {
-    setParlayLegs((prev) => prev.filter((item) => item.id !== legId));
+    const next = parlayLegsRef.current.filter((item) => item.id !== legId);
+    setParlayLegs(next);
+    if (dbEnabledRef.current) {
+      void saveParlayLegsToDb(next).catch(() => {});
+    }
   }, []);
 
   const handleClearParlayLegs = useCallback(() => {
     setParlayLegs([]);
+    if (dbEnabledRef.current) {
+      void saveParlayLegsToDb([]).catch(() => {});
+    }
   }, []);
 
   const handlePlaceParlay = (payload: {
@@ -585,6 +711,9 @@ export default function App() {
     };
     persistNewBet(newRecord);
     setParlayLegs([]);
+    if (dbEnabledRef.current) {
+      void saveParlayLegsToDb([]).catch(() => {});
+    }
   };
 
   const handleLogCustomBet = (betData: Omit<BetRecord, 'id'>) => {
@@ -606,6 +735,9 @@ export default function App() {
     setBets((prev) =>
       prev.map((b) => (b.id === betId && b.status === 'pending' ? { ...b, status, pnl } : b))
     );
+    if (dbEnabledRef.current) {
+      void settleBetInDb(betId, { status, pnl }).catch(() => {});
+    }
   };
 
   const handleCheckAutoSettle = useCallback(
@@ -648,36 +780,65 @@ export default function App() {
     [bets]
   );
 
-  const handleApplySettlements = useCallback(
-    (proposals: SettlementProposal[]) => {
-      if (proposals.length === 0) return;
-      const byId = new Map(proposals.map((p) => [p.betId, p]));
+  const handleApplySettlements = useCallback((proposals: SettlementProposal[]) => {
+    if (proposals.length === 0) return;
+    const byId = new Map(proposals.map((p) => [p.betId, p]));
+    const dbUpdates: Array<{
+      betId: string;
+      status: Exclude<BetStatus, 'pending'>;
+      pnl: number;
+      closingOdds?: number;
+      finalScore?: string;
+    }> = [];
 
-      setBets((prev) =>
-        prev.map((b) => {
-          const prop = byId.get(b.id);
-          if (!prop || b.status !== 'pending') return b;
-          let pnl = 0;
-          if (prop.suggestedStatus === 'won') {
-            pnl = Math.round(b.stake * (b.odds - 1) * 100) / 100;
-          } else if (prop.suggestedStatus === 'lost') {
-            pnl = -b.stake;
-          }
-          return {
-            ...b,
-            status: prop.suggestedStatus,
-            pnl,
-            closingOdds: prop.closingOdds > 1.01 ? prop.closingOdds : b.closingOdds,
-            finalScore: prop.scoreLabel,
-          };
-        })
-      );
-    },
-    []
-  );
+    for (const b of betsRef.current) {
+      const prop = byId.get(b.id);
+      if (!prop || b.status !== 'pending') continue;
+      let pnl = 0;
+      if (prop.suggestedStatus === 'won') {
+        pnl = Math.round(b.stake * (b.odds - 1) * 100) / 100;
+      } else if (prop.suggestedStatus === 'lost') {
+        pnl = -b.stake;
+      }
+      dbUpdates.push({
+        betId: b.id,
+        status: prop.suggestedStatus,
+        pnl,
+        closingOdds: prop.closingOdds > 1.01 ? prop.closingOdds : b.closingOdds,
+        finalScore: prop.scoreLabel,
+      });
+    }
+
+    setBets((prev) =>
+      prev.map((b) => {
+        const prop = byId.get(b.id);
+        if (!prop || b.status !== 'pending') return b;
+        let pnl = 0;
+        if (prop.suggestedStatus === 'won') {
+          pnl = Math.round(b.stake * (b.odds - 1) * 100) / 100;
+        } else if (prop.suggestedStatus === 'lost') {
+          pnl = -b.stake;
+        }
+        return {
+          ...b,
+          status: prop.suggestedStatus,
+          pnl,
+          closingOdds: prop.closingOdds > 1.01 ? prop.closingOdds : b.closingOdds,
+          finalScore: prop.scoreLabel,
+        };
+      })
+    );
+
+    if (dbEnabledRef.current && dbUpdates.length > 0) {
+      void settleBetsBatchInDb(dbUpdates).catch(() => {});
+    }
+  }, []);
 
   const handleDeleteBet = (betId: string) => {
     setBets((prev) => prev.filter((b) => b.id !== betId));
+    if (dbEnabledRef.current) {
+      void deleteBetFromDb(betId).catch(() => {});
+    }
   };
 
   const marketSummary = useMemo<SidebarMarketSummary>(() => {

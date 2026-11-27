@@ -116,7 +116,7 @@ export const MobileLiquidGlassNav: React.FC<MobileLiquidGlassNavProps> = ({
   return (
     <nav
       aria-label="Navegación rápida de deportes en móvil"
-      className="md:hidden liquid-glass-nav grid grid-cols-5 items-center px-1.5"
+      className="md:hidden liquid-glass-nav grid grid-cols-5 items-center px-2"
     >
       {SPORT_NAV_ITEMS.map(({ id, label, Icon }) => {
         const isActive = !drawerOpen && selectedSport === id;
@@ -131,7 +131,7 @@ export const MobileLiquidGlassNav: React.FC<MobileLiquidGlassNavProps> = ({
               isActive ? 'liquid-glass-item-active' : ''
             }`}
           >
-            <Icon className="h-[20px] w-[20px] shrink-0" />
+            <Icon className="h-[18px] w-[18px] shrink-0" />
             <span className="whitespace-nowrap tracking-tight">{label}</span>
           </button>
         );
@@ -146,7 +146,7 @@ export const MobileLiquidGlassNav: React.FC<MobileLiquidGlassNavProps> = ({
           drawerOpen ? 'liquid-glass-item-active' : ''
         }`}
       >
-        <HamburgerIcon className="h-[20px] w-[20px] shrink-0" />
+        <HamburgerIcon className="h-[18px] w-[18px] shrink-0" />
         <span className="whitespace-nowrap tracking-tight">Más</span>
       </button>
     </nav>
