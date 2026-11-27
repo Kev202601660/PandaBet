@@ -5,13 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
-  Cloud,
   Download,
   FileText,
   FlaskConical,
   Globe2,
-  LogIn,
-  LogOut,
   Moon,
   Pin,
   PinOff,
@@ -59,17 +56,6 @@ interface SidebarProps {
   currentBankroll: number;
   currencySymbol: string;
   marketSummary: SidebarMarketSummary;
-  authUser: {
-    uid: string;
-    displayName: string;
-    email: string;
-    photoURL?: string;
-  } | null;
-  authLoading: boolean;
-  cloudSyncing: boolean;
-  authError: string | null;
-  onSignInGoogle: () => void;
-  onSignOut: () => void;
   selectedSport: SportId | 'all';
   onSelectSport: (sport: SportId | 'all') => void;
   mobileOpen: boolean;
@@ -101,19 +87,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentBankroll,
   currencySymbol,
   marketSummary,
-  authUser,
-  authLoading,
-  cloudSyncing,
-  authError,
-  onSignInGoogle,
-  onSignOut,
   selectedSport,
   onSelectSport,
   mobileOpen,
   onCloseMobile,
 }) => {
   const [summaryOpen, setSummaryOpen] = useState(false);
-  const [avatarFailed, setAvatarFailed] = useState(false);
   const [autoHide, setAutoHide] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(SIDEBAR_AUTOHIDE_KEY);
@@ -124,10 +103,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const [desktopHovered, setDesktopHovered] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [authUser?.photoURL]);
 
   useEffect(() => {
     try {
@@ -386,75 +361,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </nav>
 
-        {/* Workspace Account, Bankroll, Timezone, PDF Shortcut & Theme Switch in the same single column */}
+        {/* Workspace Bankroll, PDF Shortcut & Theme Switch in the same single column */}
         <div className="pt-4 border-t border-slate-200 dark:border-white/[0.08] flex flex-col gap-3 overflow-visible">
-          {/* Firebase Account & Cloud Persistence Card */}
-          <div className="glass-card rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 space-y-2">
-            {authUser ? (
-              <>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {authUser.photoURL && !avatarFailed ? (
-                    <img
-                      src={authUser.photoURL}
-                      alt={authUser.displayName}
-                      referrerPolicy="no-referrer"
-                      onError={() => setAvatarFailed(true)}
-                      className="h-8 w-8 rounded-full object-cover border border-slate-300 dark:border-white/15 shrink-0"
-                    />
-                  ) : (
-                    <div className="h-8 w-8 rounded-full bg-slate-900 text-white dark:bg-[#ABF43F] dark:text-[#090909] flex items-center justify-center text-xs font-bold shrink-0">
-                      {(authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()}
-                    </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {authUser.displayName}
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                      {authUser.email}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-slate-700 dark:text-[#ABF43F]">
-                    <Cloud className="h-3 w-3 shrink-0" />
-                    <span>{cloudSyncing ? 'Sincronizando...' : 'Nube sincronizada'}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onSignOut}
-                    disabled={authLoading}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium text-slate-600 hover:text-[#FF3B4B] dark:text-slate-400 dark:hover:text-[#FF3B4B] hover:bg-slate-200/60 dark:hover:bg-white/[0.06] transition-colors disabled:opacity-50"
-                  >
-                    <LogOut className="h-3 w-3" />
-                    <span>Salir</span>
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                    <Cloud className="h-3.5 w-3.5 text-slate-500 dark:text-[#3FF4E5]" />
-                    <span>Respaldo en la nube</span>
-                  </span>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400">Local</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onSignInGoogle}
-                  disabled={authLoading}
-                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-white/15 bg-white/80 dark:bg-white/[0.06] text-slate-900 dark:text-slate-100 hover:border-slate-900 dark:hover:border-[#ABF43F] hover:text-slate-950 dark:hover:text-[#ABF43F] transition-colors disabled:opacity-50"
-                >
-                  <LogIn className="h-3.5 w-3.5" />
-                  <span>{authLoading ? 'Conectando...' : 'Iniciar con Google'}</span>
-                </button>
-              </div>
-            )}
-            {authError && (
-              <p className="text-[10px] text-[#FF3B4B] leading-snug">{authError}</p>
-            )}
-          </div>
 
           {/* Compact Bankroll Readout */}
           <div className="glass-card rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5">

@@ -1,6 +1,5 @@
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import React from 'react';
-import type { FirestoreErrorInfo } from '../lib/firebase.ts';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -9,7 +8,6 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
-  firestoreDetail: FirestoreErrorInfo | null;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -18,37 +16,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     this.state = {
       hasError: false,
       message: '',
-      firestoreDetail: null,
     };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let firestoreDetail: FirestoreErrorInfo | null = null;
-    let message = 'Ocurrió un error inesperado al sincronizar con la nube.';
-
-    try {
-      const parsed = JSON.parse(error.message) as Partial<FirestoreErrorInfo>;
-      if (parsed && typeof parsed.error === 'string' && typeof parsed.operationType === 'string') {
-        firestoreDetail = parsed as FirestoreErrorInfo;
-        if (parsed.error.toLowerCase().includes('permission')) {
-          message =
-            'No se pudo completar la operación en Firestore por falta de permisos o sesión no verificada.';
-        } else {
-          message = 'Se produjo un error al sincronizar tus datos con Cloud Firestore.';
-        }
-      } else if (error.message) {
-        message = error.message;
-      }
-    } catch {
-      if (error.message) {
-        message = error.message;
-      }
-    }
-
     return {
       hasError: true,
-      message,
-      firestoreDetail,
+      message: error.message || 'Ocurrió un error inesperado en la aplicación.',
     };
   }
 
@@ -57,7 +31,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   handleReset = (): void => {
-    this.setState({ hasError: false, message: '', firestoreDetail: null });
+    this.setState({ hasError: false, message: '' });
     window.location.reload();
   };
 
@@ -75,26 +49,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </div>
             <div className="space-y-1 min-w-0">
               <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                Error de sincronización en PandaBet
+                Error inesperado en PandaBet
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-300">{this.state.message}</p>
             </div>
           </div>
-
-          {this.state.firestoreDetail && (
-            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.04] p-3.5 text-xs font-mono space-y-1 text-slate-700 dark:text-slate-300">
-              <div>
-                <span className="text-slate-500 dark:text-slate-400">Operación: </span>
-                <span>{this.state.firestoreDetail.operationType}</span>
-              </div>
-              {this.state.firestoreDetail.path && (
-                <div className="truncate">
-                  <span className="text-slate-500 dark:text-slate-400">Ruta: </span>
-                  <span>{this.state.firestoreDetail.path}</span>
-                </div>
-              )}
-            </div>
-          )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button

@@ -1,4 +1,3 @@
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Bell, Layers, Menu } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertsView } from './components/AlertsView.tsx';
@@ -15,31 +14,12 @@ import { Sidebar } from './components/Sidebar.tsx';
 import type { SidebarMarketSummary, WorkspaceTab } from './components/Sidebar.tsx';
 import { SportStatsView } from './components/SportStatsView.tsx';
 import { evaluateAllMatches } from './lib/dixonColes.ts';
-import { auth, signInWithGoogle, signOutUser } from './lib/firebase.ts';
-import {
-  clearCloudParlayLegs,
-  createCloudBet,
-  createCloudParlayLeg,
-  deleteCloudBet,
-  deleteCloudParlayLeg,
-  ensureUserWorkspace,
-  seedCloudBetsIfEmpty,
-  settleCloudBet,
-  subscribeToCloudBets,
-  subscribeToCloudParlayLegs,
-  subscribeToUserWorkspace,
-  toFirestoreDocId,
-  updateCloudAlertSettings,
-  updateCloudBankrollConfig,
-  updateCloudPreferences,
-} from './lib/firestoreSync.ts';
 import { DEFAULT_BANKROLL_CONFIG, INITIAL_BET_HISTORY } from './lib/seedHistory.ts';
 import {
   formatTime24h,
   getShortOffsetLabel,
   resolveIanaTimeZone,
 } from './lib/timezone.ts';
-import type { TimezonePreference } from './lib/timezone.ts';
 import { MODEL_META } from './types/quant.ts';
 import type {
   AlertItem,
@@ -153,20 +133,7 @@ export default function App() {
   const [selectedSport, setSelectedSport] = useState<SportId | 'all'>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Firebase Auth & Cloud Firestore Sync State
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState<boolean>(false);
-  const [authBusy, setAuthBusy] = useState<boolean>(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [cloudReady, setCloudReady] = useState<boolean>(false);
-  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
-  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
-
-  const bankrollSyncTimerRef = useRef<number | null>(null);
-  const alertSyncTimerRef = useRef<number | null>(null);
-
   // Always display match schedules using the user's detected local timezone (24h format)
-  const timezonePref: TimezonePreference = 'local';
   const activeTimeZone = useMemo(() => resolveIanaTimeZone('local'), []);
   const activeTzLabel = useMemo(() => getShortOffsetLabel(activeTimeZone), [activeTimeZone]);
 
@@ -296,235 +263,21 @@ export default function App() {
 
   const alertedPickKeysRef = useRef<Set<string>>(new Set());
 
-  // Keep latest local defaults in refs for initial cloud hydration without re-triggering auth effect
-  const localDefaultsRef = useRef({
-    theme,
-    timezonePref,
-    activeModel,
-    bankrollConfig,
-    alertSettings,
-    bets,
-    parlayLegs,
-  });
-  localDefaultsRef.current = {
-    theme,
-    timezonePref,
-    activeModel,
-    bankrollConfig,
-    alertSettings,
-    bets,
-    parlayLegs,
-  };
-
-  // Surface any fatal Firestore error directly to React ErrorBoundary
-  if (fatalFirestoreError) {
-    throw fatalFirestoreError;
-  }
-
-  // Subscribe to Firebase Auth state first (never touch Firestore before authReady)
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setCloudReady(false);
-        setCloudSyncing(false);
-      }
-    });
-    return () => unsub();
-  }, []);
-
-  // Initialize /users/{uid} workspace (Master Gate) & attach real-time onSnapshot listeners
-  useEffect(() => {
-    if (!authReady || !firebaseUser) return;
-
-    if (!firebaseUser.emailVerified) {
-      setAuthError('Tu cuenta de Google debe tener el correo verificado para sincronizar datos.');
-      return;
-    }
-
-    let cancelled = false;
-    let unsubWorkspace: (() => void) | null = null;
-    let unsubBets: (() => void) | null = null;
-    let unsubParlay: (() => void) | null = null;
-
-    const bootstrapCloud = async () => {
-      setCloudSyncing(true);
-      setAuthError(null);
-      try {
-        const snapshotDefaults = localDefaultsRef.current;
-        const { workspace } = await ensureUserWorkspace(firebaseUser, {
-          theme: snapshotDefaults.theme,
-          timezonePref: snapshotDefaults.timezonePref,
-          activeModel: snapshotDefaults.activeModel,
-          bankrollConfig: snapshotDefaults.bankrollConfig,
-          alertSettings: snapshotDefaults.alertSettings,
-        });
-        if (cancelled) return;
-
-        // Hydrate workspace settings from cloud (timezone always follows user's local device)
-        setTheme(workspace.theme);
-        setActiveModel(workspace.activeModel);
-        setBankrollConfig(workspace.bankrollConfig);
-        setAlertSettings(workspace.alertSettings);
-
-        // Migrate local bet ledger on first sign-in if cloud ledger is empty
-        await seedCloudBetsIfEmpty(firebaseUser.uid, snapshotDefaults.bets);
-        if (cancelled) return;
-
-        setCloudReady(true);
-
-        // Attach live onSnapshot subscriptions
-        unsubWorkspace = subscribeToUserWorkspace(
-          firebaseUser.uid,
-          (nextWorkspace) => {
-            if (cancelled) return;
-            setTheme(nextWorkspace.theme);
-            setActiveModel(nextWorkspace.activeModel);
-            setBankrollConfig(nextWorkspace.bankrollConfig);
-            setAlertSettings(nextWorkspace.alertSettings);
-          },
-          (err) => {
-            if (!cancelled) setFatalFirestoreError(err);
-          }
-        );
-
-        unsubBets = subscribeToCloudBets(
-          firebaseUser.uid,
-          (cloudBets) => {
-            if (cancelled) return;
-            setBets(cloudBets);
-            setCloudSyncing(false);
-          },
-          (err) => {
-            if (!cancelled) setFatalFirestoreError(err);
-          }
-        );
-
-        unsubParlay = subscribeToCloudParlayLegs(
-          firebaseUser.uid,
-          (cloudLegs) => {
-            if (cancelled) return;
-            setParlayLegs(cloudLegs);
-          },
-          (err) => {
-            if (!cancelled) setFatalFirestoreError(err);
-          }
-        );
-      } catch (err) {
-        if (!cancelled) {
-          setCloudSyncing(false);
-          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)));
-        }
-      }
-    };
-
-    void bootstrapCloud();
-
-    return () => {
-      cancelled = true;
-      unsubWorkspace?.();
-      unsubBets?.();
-      unsubParlay?.();
-    };
-  }, [authReady, firebaseUser]);
-
-  // Clear pending debounce timers on unmount
-  useEffect(() => {
-    return () => {
-      if (bankrollSyncTimerRef.current) window.clearTimeout(bankrollSyncTimerRef.current);
-      if (alertSyncTimerRef.current) window.clearTimeout(alertSyncTimerRef.current);
-    };
-  }, []);
-
-  const handleSignInGoogle = useCallback(async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (error) {
-      const code = (error as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Permite ventanas emergentes para iniciar sesión con Google.');
-      } else {
-        setAuthError('No se pudo iniciar sesión con Google. Inténtalo de nuevo.');
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
-  const handleSignOut = useCallback(async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      await signOutUser();
-    } catch {
-      setAuthError('Error al cerrar sesión.');
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
-
-  const syncPrefsIfSignedIn = useCallback(
-    (nextTheme: 'dark' | 'light', nextTz: TimezonePreference, nextModel: ModelType) => {
-      if (!firebaseUser || !cloudReady) return;
-      void updateCloudPreferences(firebaseUser.uid, {
-        theme: nextTheme,
-        timezonePref: nextTz,
-        activeModel: nextModel,
-      }).catch((err) => setFatalFirestoreError(err instanceof Error ? err : new Error(String(err))));
-    },
-    [firebaseUser, cloudReady]
-  );
-
   const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      syncPrefsIfSignedIn(next, timezonePref, activeModel);
-      return next;
-    });
-  }, [syncPrefsIfSignedIn, activeModel]);
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
-  const handleChangeActiveModel = useCallback(
-    (model: ModelType) => {
-      setActiveModel(model);
-      syncPrefsIfSignedIn(theme, timezonePref, model);
-    },
-    [syncPrefsIfSignedIn, theme]
-  );
+  const handleChangeActiveModel = useCallback((model: ModelType) => {
+    setActiveModel(model);
+  }, []);
 
-  const handleUpdateBankrollConfig = useCallback(
-    (next: BankrollConfig) => {
-      setBankrollConfig(next);
-      if (!firebaseUser || !cloudReady) return;
-      if (bankrollSyncTimerRef.current) window.clearTimeout(bankrollSyncTimerRef.current);
-      const uid = firebaseUser.uid;
-      bankrollSyncTimerRef.current = window.setTimeout(() => {
-        void updateCloudBankrollConfig(uid, next).catch((err) =>
-          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }, 350);
-    },
-    [firebaseUser, cloudReady]
-  );
+  const handleUpdateBankrollConfig = useCallback((next: BankrollConfig) => {
+    setBankrollConfig(next);
+  }, []);
 
-  const handleUpdateAlertSettings = useCallback(
-    (next: AlertSettings) => {
-      setAlertSettings(next);
-      if (!firebaseUser || !cloudReady) return;
-      if (alertSyncTimerRef.current) window.clearTimeout(alertSyncTimerRef.current);
-      const uid = firebaseUser.uid;
-      alertSyncTimerRef.current = window.setTimeout(() => {
-        void updateCloudAlertSettings(uid, next).catch((err) =>
-          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }, 350);
-    },
-    [firebaseUser, cloudReady]
-  );
+  const handleUpdateAlertSettings = useCallback((next: AlertSettings) => {
+    setAlertSettings(next);
+  }, []);
 
   const evaluatedPicks = useMemo(
     () => evaluateAllMatches(matches, activeModel, currentBankroll, bankrollConfig),
@@ -696,21 +449,9 @@ export default function App() {
     }
   };
 
-  const persistNewBet = useCallback(
-    (newRecord: BetRecord) => {
-      const normalizedRecord: BetRecord = {
-        ...newRecord,
-        id: toFirestoreDocId(newRecord.id),
-      };
-      setBets((prev) => [normalizedRecord, ...prev]);
-      if (firebaseUser && cloudReady) {
-        void createCloudBet(firebaseUser.uid, normalizedRecord).catch((err) =>
-          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }
-    },
-    [firebaseUser, cloudReady]
-  );
+  const persistNewBet = useCallback((newRecord: BetRecord) => {
+    setBets((prev) => [newRecord, ...prev]);
+  }, []);
 
   const handlePlaceBet = (pick: EvaluatedPick, customStake?: number) => {
     const stake = customStake ?? (pick.recommendedStake > 0 ? pick.recommendedStake : 25);
@@ -783,50 +524,24 @@ export default function App() {
     persistNewBet(newRecord);
   };
 
-  const handleToggleParlayLeg = useCallback(
-    (leg: ParlayLeg) => {
-      const exists = parlayLegs.some((item) => item.id === leg.id);
+  const handleToggleParlayLeg = useCallback((leg: ParlayLeg) => {
+    setParlayLegs((prev) => {
+      const exists = prev.some((item) => item.id === leg.id);
       if (exists) {
-        setParlayLegs((prev) => prev.filter((item) => item.id !== leg.id));
-        if (firebaseUser && cloudReady) {
-          void deleteCloudParlayLeg(firebaseUser.uid, leg.id).catch((err) =>
-            setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-          );
-        }
-      } else {
-        if (parlayLegs.length >= 10) return;
-        setParlayLegs((prev) => [...prev, leg].slice(0, 10));
-        if (firebaseUser && cloudReady) {
-          void createCloudParlayLeg(firebaseUser.uid, leg).catch((err) =>
-            setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-          );
-        }
+        return prev.filter((item) => item.id !== leg.id);
       }
-    },
-    [parlayLegs, firebaseUser, cloudReady]
-  );
+      if (prev.length >= 10) return prev;
+      return [...prev, leg].slice(0, 10);
+    });
+  }, []);
 
-  const handleRemoveParlayLeg = useCallback(
-    (legId: string) => {
-      setParlayLegs((prev) => prev.filter((item) => item.id !== legId));
-      if (firebaseUser && cloudReady) {
-        void deleteCloudParlayLeg(firebaseUser.uid, legId).catch((err) =>
-          setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-        );
-      }
-    },
-    [firebaseUser, cloudReady]
-  );
+  const handleRemoveParlayLeg = useCallback((legId: string) => {
+    setParlayLegs((prev) => prev.filter((item) => item.id !== legId));
+  }, []);
 
   const handleClearParlayLegs = useCallback(() => {
-    const currentLegs = parlayLegs;
     setParlayLegs([]);
-    if (firebaseUser && cloudReady && currentLegs.length > 0) {
-      void clearCloudParlayLegs(firebaseUser.uid, currentLegs).catch((err) =>
-        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
-  }, [parlayLegs, firebaseUser, cloudReady]);
+  }, []);
 
   const handlePlaceParlay = (payload: {
     legs: ParlayLeg[];
@@ -869,13 +584,7 @@ export default function App() {
       modelUsed: activeModel,
     };
     persistNewBet(newRecord);
-    const legsToClear = parlayLegs;
     setParlayLegs([]);
-    if (firebaseUser && cloudReady && legsToClear.length > 0) {
-      void clearCloudParlayLegs(firebaseUser.uid, legsToClear).catch((err) =>
-        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
   };
 
   const handleLogCustomBet = (betData: Omit<BetRecord, 'id'>) => {
@@ -897,12 +606,6 @@ export default function App() {
     setBets((prev) =>
       prev.map((b) => (b.id === betId && b.status === 'pending' ? { ...b, status, pnl } : b))
     );
-
-    if (firebaseUser && cloudReady) {
-      void settleCloudBet(firebaseUser.uid, betId, { status, pnl }).catch((err) =>
-        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
   };
 
   const handleCheckAutoSettle = useCallback(
@@ -949,31 +652,6 @@ export default function App() {
     (proposals: SettlementProposal[]) => {
       if (proposals.length === 0) return;
       const byId = new Map(proposals.map((p) => [p.betId, p]));
-      const cloudUpdates: Array<{
-        betId: string;
-        status: Exclude<BetStatus, 'pending'>;
-        pnl: number;
-        closingOdds?: number;
-        finalScore?: string;
-      }> = [];
-
-      for (const b of bets) {
-        const prop = byId.get(b.id);
-        if (!prop || b.status !== 'pending') continue;
-        let pnl = 0;
-        if (prop.suggestedStatus === 'won') {
-          pnl = Math.round(b.stake * (b.odds - 1) * 100) / 100;
-        } else if (prop.suggestedStatus === 'lost') {
-          pnl = -b.stake;
-        }
-        cloudUpdates.push({
-          betId: b.id,
-          status: prop.suggestedStatus,
-          pnl,
-          closingOdds: prop.closingOdds > 1.01 ? prop.closingOdds : b.closingOdds,
-          finalScore: prop.scoreLabel,
-        });
-      }
 
       setBets((prev) =>
         prev.map((b) => {
@@ -994,30 +672,12 @@ export default function App() {
           };
         })
       );
-
-      if (firebaseUser && cloudReady && cloudUpdates.length > 0) {
-        for (const item of cloudUpdates) {
-          void settleCloudBet(firebaseUser.uid, item.betId, {
-            status: item.status,
-            pnl: item.pnl,
-            closingOdds: item.closingOdds,
-            finalScore: item.finalScore,
-          }).catch((err) =>
-            setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-          );
-        }
-      }
     },
-    [bets, firebaseUser, cloudReady]
+    []
   );
 
   const handleDeleteBet = (betId: string) => {
     setBets((prev) => prev.filter((b) => b.id !== betId));
-    if (firebaseUser && cloudReady) {
-      void deleteCloudBet(firebaseUser.uid, betId).catch((err) =>
-        setFatalFirestoreError(err instanceof Error ? err : new Error(String(err)))
-      );
-    }
   };
 
   const marketSummary = useMemo<SidebarMarketSummary>(() => {
@@ -1103,21 +763,6 @@ export default function App() {
         currentBankroll={currentBankroll}
         currencySymbol={currencySymbol}
         marketSummary={marketSummary}
-        authUser={
-          firebaseUser
-            ? {
-                uid: firebaseUser.uid,
-                displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Analista',
-                email: firebaseUser.email || '',
-                photoURL: firebaseUser.photoURL ?? undefined,
-              }
-            : null
-        }
-        authLoading={!authReady || authBusy}
-        cloudSyncing={cloudSyncing}
-        authError={authError}
-        onSignInGoogle={handleSignInGoogle}
-        onSignOut={handleSignOut}
         selectedSport={selectedSport}
         onSelectSport={setSelectedSport}
         mobileOpen={mobileMenuOpen}

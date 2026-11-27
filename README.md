@@ -15,13 +15,12 @@ Plataforma web full-stack de análisis cuantitativo para mercados de totales y d
   - **Simulador Manual** interactivo con ajuste de $\lambda$, Elo, $\lambda_3$, $\rho$, $\alpha$ y variables ML.
 - **Cartelera en vivo y Combinadas**: ingesta automática desde ESPN (y soporte opcional para The Odds API), matriz de marcadores exactos y cálculo de combinadas con correlación en el mismo partido.
 - **Auditoría y Estadísticas**: evaluación retrospectiva de modelos (Yield, Brier Score, CLV y acierto) con gráficos interactivos en **D3** y **Recharts**.
-- **Gestión de Bankroll y Reportes PDF**: criterio de Kelly fraccional, liquidación automática con marcadores reales, sincronización opcional en la nube con **Firebase Auth + Firestore** y exportación mensual en PDF.
+- **Gestión de Bankroll y Reportes PDF**: criterio de Kelly fraccional, liquidación automática con marcadores reales, persistencia local en el navegador y exportación mensual en PDF.
 
 ## Stack tecnológico
 
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Recharts, D3, Lucide Icons, jsPDF
 - **Backend**: Express (`server.ts`) con middleware de Vite en desarrollo y servicio estático de `dist/` en producción
-- **Persistencia en la nube**: Firebase Authentication (Google) y Cloud Firestore (`firestore.rules`)
 
 ## Inicio rápido
 
@@ -69,13 +68,11 @@ NODE_ENV=production npm start
 ```text
 ├── .github/workflows/ci.yml   # Integración continua (TypeScript + Vite build)
 ├── server.ts                  # Servidor Express, ingesta ESPN/Odds API y endpoints REST
-├── firestore.rules            # Reglas de seguridad de Cloud Firestore
-├── firebase-blueprint.json    # Esquema de colecciones y documentos de Firestore
 ├── index.html                 # Punto de entrada HTML con favicon y metadatos PandaBet
 └── src/
-    ├── App.tsx                # Layout principal, estado global y sincronización cloud
+    ├── App.tsx                # Layout principal, estado global y persistencia local
     ├── components/            # Vistas (Cartelera, Laboratorio, Auditoría, Bankroll, PDF, etc.)
-    ├── lib/                   # Motor cuantitativo (dixonColes.ts), Firebase, PDF, timezone
+    ├── lib/                   # Motor cuantitativo (dixonColes.ts), PDF y timezone
     └── types/                 # Tipos compartidos y metadatos de deportes/modelos
 ```
 
