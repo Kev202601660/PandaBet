@@ -734,6 +734,43 @@ const BASE_MODELS: Exclude<ModelType, 'ensemble'>[] = [
   'ml-gbdt',
 ];
 
+/**
+ * Determines whether a Totals (Over/Under) condition is already mathematically
+ * decided during a live match (since scores can only increase).
+ */
+export function getLiveTotalsOutcome(
+  match: LiveMatch,
+  side: BetSide,
+  line: number
+): 'won' | 'lost' | undefined {
+  if (match.status !== 'live' || !match.liveScore) return undefined;
+  const { home, away } = match.liveScore;
+  if (!Number.isFinite(home) || !Number.isFinite(away)) return undefined;
+  const currentTotal = home + away;
+  if (currentTotal > line) {
+    return side === 'over' ? 'won' : 'lost';
+  }
+  return undefined;
+}
+
+/**
+ * Determines whether a derived soccer market (BTTS) is already mathematically
+ * decided during a live match.
+ */
+export function getLiveDerivedOutcome(
+  match: LiveMatch,
+  marketType: '1x2' | 'btts' | 'asian-handicap',
+  selectionKey: string
+): 'won' | 'lost' | undefined {
+  if (match.status !== 'live' || !match.liveScore) return undefined;
+  const { home, away } = match.liveScore;
+  if (!Number.isFinite(home) || !Number.isFinite(away)) return undefined;
+  if (marketType === 'btts' && home >= 1 && away >= 1) {
+    return selectionKey === 'btts_yes' ? 'won' : 'lost';
+  }
+  return undefined;
+}
+
 export function evaluateMarketLine(
   match: LiveMatch,
   marketLine: MarketLine,
@@ -805,7 +842,10 @@ export function evaluateMarketLine(
     const b = odds - 1;
     const kellyFull = b > 0 && ev > 0 ? Math.max(0, ev / b) : 0;
 
-    const { stake, stakePct } = calculateStake(ev, kellyFull, currentBankroll, bankrollConfig);
+    const liveOutcome = getLiveTotalsOutcome(match, side, marketLine.line);
+    const { stake, stakePct } = liveOutcome
+      ? { stake: 0, stakePct: 0 }
+      : calculateStake(ev, kellyFull, currentBankroll, bankrollConfig);
 
     const modelComparisons: ModelComparisonRow[] = BASE_MODELS.map((m) => {
       const d = baseDists.get(m)!;
@@ -858,6 +898,7 @@ export function evaluateMarketLine(
       totalDistribution: activeDist.totalDistribution,
       modelComparisons,
       consensusCount,
+      liveOutcome,
     };
   };
 
@@ -1122,7 +1163,10 @@ export function computeSoccerDerivedMarkets(
     const effWinProb = pushProb < 0.99 ? modelProb / (1 - pushProb) : modelProb;
     const fairOdds = effWinProb > 0.005 ? 1 / effWinProb : 99;
     const kellyFull = odds > 1 && ev > 0 ? Math.max(0, ev / (odds - 1)) : 0;
-    const { stake } = calculateStake(ev, kellyFull, currentBankroll, bankrollConfig);
+    const liveOutcome = getLiveDerivedOutcome(match, marketType, selectionKey);
+    const { stake } = liveOutcome
+      ? { stake: 0 }
+      : calculateStake(ev, kellyFull, currentBankroll, bankrollConfig);
 
     return {
       optionId: `${match.id}-${marketType}-${selectionKey}-${line}`,
@@ -1141,6 +1185,7 @@ export function computeSoccerDerivedMarkets(
       kellyFull,
       recommendedStake: stake,
       bookmaker,
+      liveOutcome,
     };
   };
 

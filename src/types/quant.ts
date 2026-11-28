@@ -173,6 +173,7 @@ export interface EvaluatedPick {
   totalDistribution: TotalGoalBin[];
   modelComparisons: ModelComparisonRow[];
   consensusCount: number; // How many of the 4 base models agree EV > 0
+  liveOutcome?: 'won' | 'lost'; // Irreversible outcome already decided during a live match
 }
 
 export type MarketCategory = 'totals' | 'btts' | '1x2' | 'asian-handicap' | 'parlay';
@@ -206,6 +207,7 @@ export interface DerivedSoccerOption {
   kellyFull: number;
   recommendedStake: number;
   bookmaker: string;
+  liveOutcome?: 'won' | 'lost'; // Irreversible outcome already decided during a live match
 }
 
 export interface SoccerDerivedMarkets {

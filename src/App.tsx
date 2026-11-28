@@ -505,7 +505,13 @@ export default function App() {
     // Seed initial top alerts silently into the Alerts tab on first load
     if (alertedPickKeysRef.current.size === 0) {
       const initialQualifying = evaluatedPicks
-        .filter((p) => alertSettings.sports[p.match.sport] && p.ev >= minEv && p.edge >= minEdge)
+        .filter(
+          (p) =>
+            !p.liveOutcome &&
+            alertSettings.sports[p.match.sport] &&
+            p.ev >= minEv &&
+            p.edge >= minEdge
+        )
         .slice(0, 4);
 
       const seeded: AlertItem[] = initialQualifying.map((p) => {
@@ -544,6 +550,7 @@ export default function App() {
 
     // Silently record newly qualifying live tick opportunities into the Alerts tab
     for (const p of evaluatedPicks) {
+      if (p.liveOutcome) continue;
       if (!alertSettings.sports[p.match.sport]) continue;
       if (p.ev < minEv || p.edge < minEdge) continue;
       const key = `${p.pickId}-${p.odds.toFixed(2)}`;
@@ -842,9 +849,9 @@ export default function App() {
   };
 
   const marketSummary = useMemo<SidebarMarketSummary>(() => {
-    const positivePicks = evaluatedPicks.filter((p) => p.ev >= 0.015);
+    const positivePicks = evaluatedPicks.filter((p) => !p.liveOutcome && p.ev >= 0.015);
     const uniqueMatchIds = new Set(evaluatedPicks.map((p) => p.match.id));
-    const topPick = positivePicks[0] ?? evaluatedPicks[0] ?? null;
+    const topPick = positivePicks[0] ?? evaluatedPicks.find((p) => !p.liveOutcome) ?? evaluatedPicks[0] ?? null;
     const avgPositiveEv =
       positivePicks.length > 0
         ? (positivePicks.reduce((acc, p) => acc + p.ev, 0) / positivePicks.length) * 100

@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { classifyMatchDayInTimeZone, formatTime24h } from '../lib/timezone.ts';
@@ -122,7 +123,7 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
         return false;
       }
       if (sportFilter !== 'all' && p.match.sport !== sportFilter) return false;
-      if (onlyPositiveEv && p.ev <= 0.005) return false;
+      if (onlyPositiveEv && (p.ev <= 0.005 || p.liveOutcome !== undefined)) return false;
       if (minConsensus > 0 && p.consensusCount < minConsensus) return false;
       if (q) {
         const hay = `${p.match.homeTeam} ${p.match.awayTeam} ${p.match.league} ${p.marketLine.bookmaker}`.toLowerCase();
@@ -436,12 +437,23 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                 match.matchDay
               );
               const dayLabel = dayBucket === 'tomorrow' ? 'Mañana' : 'Hoy';
+              const liveOutcome = activePick.liveOutcome;
+              const liveTotal =
+                match.status === 'live' && match.liveScore
+                  ? match.liveScore.home + match.liveScore.away
+                  : null;
 
               return (
                 <article
                   key={match.id}
                   onClick={() => onInspectPick(activePick)}
-                  className="glass-card rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-4 cursor-pointer"
+                  className={`glass-card rounded-xl border bg-white p-5 flex flex-col justify-between gap-4 cursor-pointer ${
+                    liveOutcome === 'won'
+                      ? 'border-emerald-500/45 dark:border-[#ABF43F]/40'
+                      : liveOutcome === 'lost'
+                        ? 'border-[#FF3B4B]/45 dark:border-[#FF3B4B]/40'
+                        : 'border-slate-200'
+                  }`}
                 >
                   {/* Top quiet metadata row (zero-pill discipline) */}
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -560,6 +572,11 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                             }`}
                           >
                             {shortSide}
+                            {cand.liveOutcome === 'won'
+                              ? ' ✓'
+                              : cand.liveOutcome === 'lost'
+                                ? ' ✕'
+                                : ''}
                           </button>
                         );
                       })}
@@ -570,27 +587,53 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                   <div className="pt-3.5 border-t border-slate-200/90 dark:border-white/[0.08] space-y-3">
                     <div className="flex items-baseline justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {marketSideText}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {activePick.marketLine.bookmaker} · {tierLabel} · Consenso{' '}
-                          <span className="font-mono tabular-nums">
-                            {activePick.consensusCount}/4
-                          </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {marketSideText}
+                          </p>
+                          {liveOutcome === 'won' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-emerald-500/15 text-emerald-700 border border-emerald-500/40 dark:bg-[#ABF43F]/20 dark:text-[#ABF43F] dark:border-[#ABF43F]/45 shrink-0">
+                              <Check className="h-3 w-3" />
+                              Ganado
+                            </span>
+                          )}
+                          {liveOutcome === 'lost' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#FF3B4B]/15 text-[#FF3B4B] border border-[#FF3B4B]/45 shrink-0">
+                              <X className="h-3 w-3" />
+                              Perdido
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {liveOutcome === 'won' && liveTotal !== null ? (
+                            <span className="text-emerald-700 dark:text-[#ABF43F] font-medium">
+                              Total actual {liveTotal} &gt; {activePick.marketLine.line} · Cumplido en vivo
+                            </span>
+                          ) : liveOutcome === 'lost' && liveTotal !== null ? (
+                            <span className="text-[#FF3B4B] font-medium">
+                              Total actual {liveTotal} &gt; {activePick.marketLine.line} · Superado en vivo
+                            </span>
+                          ) : (
+                            <>
+                              {activePick.marketLine.bookmaker} · {tierLabel} · Consenso{' '}
+                              <span className="font-mono tabular-nums">
+                                {activePick.consensusCount}/4
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
 
                       <div className="text-right font-mono tabular-nums shrink-0">
                         <div className="inline-flex items-center justify-end gap-0.5 text-base font-bold text-slate-900 dark:text-slate-50">
                           <span>{activePick.odds.toFixed(2)}</span>
-                          {oddsMovedUp && (
+                          {!liveOutcome && oddsMovedUp && (
                             <ArrowUpRight
                               aria-label="Cuota al alza"
                               className="h-3.5 w-3.5 text-[#ABF43F]"
                             />
                           )}
-                          {oddsMovedDown && (
+                          {!liveOutcome && oddsMovedDown && (
                             <ArrowDownRight
                               aria-label="Cuota a la baja"
                               className="h-3.5 w-3.5 text-[#FF3B4B]"
@@ -640,39 +683,77 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">Kelly</p>
-                        <p className="mt-0.5 font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                          {activePick.recommendedStake > 0
-                            ? `${currencySymbol}${activePick.recommendedStake.toFixed(0)}`
-                            : '—'}
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          {liveOutcome ? 'Estado' : 'Kelly'}
                         </p>
+                        {liveOutcome === 'won' ? (
+                          <p className="mt-0.5 font-semibold text-emerald-700 dark:text-[#ABF43F]">
+                            Ganado
+                          </p>
+                        ) : liveOutcome === 'lost' ? (
+                          <p className="mt-0.5 font-semibold text-[#FF3B4B]">Perdido</p>
+                        ) : (
+                          <p className="mt-0.5 font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                            {activePick.recommendedStake > 0
+                              ? `${currencySymbol}${activePick.recommendedStake.toFixed(0)}`
+                              : '—'}
+                          </p>
+                        )}
                       </div>
                     </div>
 
-                    {/* Model vs Implied Comparison Bar */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        <span>Modelo {(activePick.modelProb * 100).toFixed(1)}%</span>
-                        <span>Implícita {(activePick.impliedProb * 100).toFixed(1)}%</span>
+                    {/* Model vs Implied Comparison Bar (or Live Settled Bar) */}
+                    {liveOutcome ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+                          <span
+                            className={
+                              liveOutcome === 'won'
+                                ? 'font-semibold text-emerald-700 dark:text-[#ABF43F]'
+                                : 'font-semibold text-[#FF3B4B]'
+                            }
+                          >
+                            {liveOutcome === 'won'
+                              ? 'Condición cumplida en vivo'
+                              : 'Condición perdida en vivo'}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            Total {liveTotal} / Línea {activePick.marketLine.line}
+                          </span>
+                        </div>
+                        <div className="relative h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`absolute inset-y-0 left-0 w-full rounded-full ${
+                              liveOutcome === 'won' ? 'bg-[#ABF43F]' : 'bg-[#FF3B4B]'
+                            }`}
+                          />
+                        </div>
                       </div>
-                      <div className="relative h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.08] overflow-hidden">
-                        <div
-                          className="absolute inset-y-0 left-0 rounded-full bg-[#3FF4E5]/45"
-                          style={{ width: `${Math.min(100, activePick.impliedProb * 100)}%` }}
-                        />
-                        <div
-                          className={`absolute inset-y-0 left-0 rounded-full ${
-                            activePick.ev >= 0
-                              ? 'bg-[#ABF43F]'
-                              : 'bg-[#FF3B4B]'
-                          }`}
-                          style={{
-                            width: `${Math.min(100, activePick.modelProb * 100)}%`,
-                            opacity: 0.9,
-                          }}
-                        />
+                    ) : (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          <span>Modelo {(activePick.modelProb * 100).toFixed(1)}%</span>
+                          <span>Implícita {(activePick.impliedProb * 100).toFixed(1)}%</span>
+                        </div>
+                        <div className="relative h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.08] overflow-hidden">
+                          <div
+                            className="absolute inset-y-0 left-0 rounded-full bg-[#3FF4E5]/45"
+                            style={{ width: `${Math.min(100, activePick.impliedProb * 100)}%` }}
+                          />
+                          <div
+                            className={`absolute inset-y-0 left-0 rounded-full ${
+                              activePick.ev >= 0
+                                ? 'bg-[#ABF43F]'
+                                : 'bg-[#FF3B4B]'
+                            }`}
+                            style={{
+                              width: `${Math.min(100, activePick.modelProb * 100)}%`,
+                              opacity: 0.9,
+                            }}
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
 
                   {/* Card Footer Actions */}
@@ -687,70 +768,94 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                     >
                       Analizar
                     </button>
-                    {(() => {
-                      const legId = `${match.id}-totals-${activePick.side}-${activePick.marketLine.line}`;
-                      const inParlay = parlayLegIds.has(legId);
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onToggleParlayLeg({
-                              id: legId,
-                              matchId: match.id,
-                              sport: match.sport,
-                              league: match.league,
-                              matchLabel: `${match.homeTeam} vs ${match.awayTeam}`,
-                              homeTeam: match.homeTeam,
-                              awayTeam: match.awayTeam,
-                              homeLogo: match.homeLogo,
-                              awayLogo: match.awayLogo,
-                              marketType: 'totals',
-                              selectionKey: activePick.side,
-                              marketLabel: marketSideText,
-                              line: activePick.marketLine.line,
-                              bookmaker: activePick.marketLine.bookmaker,
-                              odds: activePick.odds,
-                              modelProb: activePick.modelProb,
-                              pushProb: activePick.pushProb,
-                              ev: activePick.ev,
-                              modelType: activePick.modelType,
-                              homeLambda: match.homeLambda,
-                              awayLambda: match.awayLambda,
-                              homeElo: match.homeElo,
-                              awayElo: match.awayElo,
-                              bivariateCov: match.bivariateCov,
-                              rho: match.rho,
-                              alpha: match.alpha,
-                              mlFeatures: match.mlFeatures,
-                            })
-                          }
-                          title={inParlay ? 'Quitar del boleto combinado' : 'Añadir al boleto combinado'}
-                          className={`inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                            inParlay
-                              ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
-                              : 'border-slate-900/[0.1] dark:border-white/[0.1] bg-transparent dark:bg-white/[0.03] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          <Layers className="h-3.5 w-3.5" />
-                          <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
-                        </button>
-                      );
-                    })()}
-                    {activePick.ev > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleQuickBetClick(activePick)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909] transition-colors whitespace-nowrap"
+                    {liveOutcome ? (
+                      <div
+                        className={`flex-[1.35] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border whitespace-nowrap ${
+                          liveOutcome === 'won'
+                            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:bg-[#ABF43F]/15 dark:border-[#ABF43F]/40 dark:text-[#ABF43F]'
+                            : 'bg-[#FF3B4B]/12 border-[#FF3B4B]/35 text-[#FF3B4B]'
+                        }`}
                       >
-                        {isRecentlyPlaced ? (
+                        {liveOutcome === 'won' ? (
                           <>
                             <Check className="h-3.5 w-3.5" />
-                            <span>Registrada</span>
+                            <span>Pronóstico ganado</span>
                           </>
                         ) : (
-                          <span>Apostar</span>
+                          <>
+                            <X className="h-3.5 w-3.5" />
+                            <span>Pronóstico perdido</span>
+                          </>
                         )}
-                      </button>
+                      </div>
+                    ) : (
+                      <>
+                        {(() => {
+                          const legId = `${match.id}-totals-${activePick.side}-${activePick.marketLine.line}`;
+                          const inParlay = parlayLegIds.has(legId);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onToggleParlayLeg({
+                                  id: legId,
+                                  matchId: match.id,
+                                  sport: match.sport,
+                                  league: match.league,
+                                  matchLabel: `${match.homeTeam} vs ${match.awayTeam}`,
+                                  homeTeam: match.homeTeam,
+                                  awayTeam: match.awayTeam,
+                                  homeLogo: match.homeLogo,
+                                  awayLogo: match.awayLogo,
+                                  marketType: 'totals',
+                                  selectionKey: activePick.side,
+                                  marketLabel: marketSideText,
+                                  line: activePick.marketLine.line,
+                                  bookmaker: activePick.marketLine.bookmaker,
+                                  odds: activePick.odds,
+                                  modelProb: activePick.modelProb,
+                                  pushProb: activePick.pushProb,
+                                  ev: activePick.ev,
+                                  modelType: activePick.modelType,
+                                  homeLambda: match.homeLambda,
+                                  awayLambda: match.awayLambda,
+                                  homeElo: match.homeElo,
+                                  awayElo: match.awayElo,
+                                  bivariateCov: match.bivariateCov,
+                                  rho: match.rho,
+                                  alpha: match.alpha,
+                                  mlFeatures: match.mlFeatures,
+                                })
+                              }
+                              title={inParlay ? 'Quitar del boleto combinado' : 'Añadir al boleto combinado'}
+                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                                inParlay
+                                  ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
+                                  : 'border-slate-900/[0.1] dark:border-white/[0.1] bg-transparent dark:bg-white/[0.03] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08]'
+                              }`}
+                            >
+                              <Layers className="h-3.5 w-3.5" />
+                              <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
+                            </button>
+                          );
+                        })()}
+                        {activePick.ev > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickBetClick(activePick)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909] transition-colors whitespace-nowrap"
+                          >
+                            {isRecentlyPlaced ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Registrada</span>
+                              </>
+                            ) : (
+                              <span>Apostar</span>
+                            )}
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </article>

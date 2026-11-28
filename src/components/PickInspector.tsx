@@ -12,7 +12,11 @@ import {
   YAxis,
 } from 'recharts';
 import { getChartTheme } from '../lib/chartTheme.ts';
-import { computeSoccerDerivedMarkets, evaluateMarketLine } from '../lib/dixonColes.ts';
+import {
+  computeSoccerDerivedMarkets,
+  evaluateMarketLine,
+  getLiveTotalsOutcome,
+} from '../lib/dixonColes.ts';
 import { formatTime24h } from '../lib/timezone.ts';
 import { MODEL_META, SPORT_META } from '../types/quant.ts';
 import type {
@@ -159,6 +163,13 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
       ? `Más de ${pick.marketLine.line}`
       : `Menos de ${pick.marketLine.line}`;
   const isPositiveEv = evaluated.ev > 0;
+  const liveOutcome = evaluated.liveOutcome;
+  const overLiveOutcome = getLiveTotalsOutcome(pick.match, 'over', pick.marketLine.line);
+  const underLiveOutcome = getLiveTotalsOutcome(pick.match, 'under', pick.marketLine.line);
+  const liveTotal =
+    pick.match.status === 'live' && pick.match.liveScore
+      ? pick.match.liveScore.home + pick.match.liveScore.away
+      : null;
   const maxCellProb = Math.max(...evaluated.scoreMatrix.map((c) => c.probability), 0.01);
 
   const homeAxis = Array.from(new Set(evaluated.scoreMatrix.map((c) => c.homeGoals))).sort(
@@ -231,6 +242,9 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                   <span className="inline-flex items-center gap-1.5 font-semibold text-[#FF3B4B]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B4B]" />
                     En vivo {pick.match.liveClock ?? ''}
+                    {pick.match.liveScore
+                      ? ` · ${pick.match.liveScore.home} - ${pick.match.liveScore.away}`
+                      : ''}
                   </span>
                 ) : (
                   kickoffLabel
@@ -291,6 +305,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                 }`}
               >
                 Más de {pick.marketLine.line} ({pick.marketLine.overOdds.toFixed(2)})
+                {overLiveOutcome === 'won' ? ' ✓' : overLiveOutcome === 'lost' ? ' ✕' : ''}
               </button>
               <button
                 type="button"
@@ -302,6 +317,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                 }`}
               >
                 Menos de {pick.marketLine.line} ({pick.marketLine.underOdds.toFixed(2)})
+                {underLiveOutcome === 'won' ? ' ✓' : underLiveOutcome === 'lost' ? ' ✕' : ''}
               </button>
             </div>
 
@@ -318,6 +334,44 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
               ))}
             </select>
           </div>
+
+          {/* Live Irreversible Outcome Banner */}
+          {liveOutcome && pick.match.liveScore && liveTotal !== null && (
+            <div
+              role="status"
+              className={`rounded-xl border px-4 py-3 flex items-start gap-3 ${
+                liveOutcome === 'won'
+                  ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-900 dark:bg-[#ABF43F]/12 dark:border-[#ABF43F]/40 dark:text-[#ABF43F]'
+                  : 'bg-[#FF3B4B]/12 border-[#FF3B4B]/40 text-[#FF3B4B]'
+              }`}
+            >
+              <div
+                className={`mt-0.5 h-5 w-5 rounded-full flex items-center justify-center shrink-0 ${
+                  liveOutcome === 'won'
+                    ? 'bg-emerald-500/20 dark:bg-[#ABF43F]/20'
+                    : 'bg-[#FF3B4B]/20'
+                }`}
+              >
+                {liveOutcome === 'won' ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : (
+                  <X className="h-3.5 w-3.5" />
+                )}
+              </div>
+              <div className="text-xs leading-relaxed">
+                <p className="font-bold">
+                  {liveOutcome === 'won'
+                    ? `Pronóstico ganado en vivo (${sideText})`
+                    : `Pronóstico perdido en vivo (${sideText})`}
+                </p>
+                <p className="mt-0.5 opacity-90">
+                  {liveOutcome === 'won'
+                    ? `El marcador actual (${pick.match.liveScore.home} - ${pick.match.liveScore.away}, total ${liveTotal}) ya superó la línea de ${pick.marketLine.line}.`
+                    : `El marcador actual (${pick.match.liveScore.home} - ${pick.match.liveScore.away}, total ${liveTotal}) ya superó la línea de ${pick.marketLine.line} y ${sideText} ya no puede cumplirse.`}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Last 5 Matches Form Streak (Racha de los últimos 5 partidos) */}
           <div className="glass-card rounded-xl p-4 space-y-3">
@@ -498,16 +552,34 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                   return (
                     <div
                       key={opt.optionId}
-                      className="rounded-lg border border-slate-900/[0.08] dark:border-white/[0.08] bg-white/55 dark:bg-white/[0.03] p-3 flex flex-col justify-between gap-2.5"
+                      className={`rounded-lg border bg-white/55 dark:bg-white/[0.03] p-3 flex flex-col justify-between gap-2.5 ${
+                        opt.liveOutcome === 'won'
+                          ? 'border-emerald-500/45 dark:border-[#ABF43F]/45'
+                          : opt.liveOutcome === 'lost'
+                            ? 'border-[#FF3B4B]/45'
+                            : 'border-slate-900/[0.08] dark:border-white/[0.08]'
+                      }`}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-1.5">
                           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {opt.shortLabel}
                           </span>
-                          <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-50">
-                            {opt.odds.toFixed(2)}
-                          </span>
+                          {opt.liveOutcome === 'won' ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-700 dark:bg-[#ABF43F]/20 dark:text-[#ABF43F]">
+                              <Check className="h-2.5 w-2.5" />
+                              Ganado
+                            </span>
+                          ) : opt.liveOutcome === 'lost' ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[#FF3B4B]/15 text-[#FF3B4B]">
+                              <X className="h-2.5 w-2.5" />
+                              Perdido
+                            </span>
+                          ) : (
+                            <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-50">
+                              {opt.odds.toFixed(2)}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           <span>Mod {(opt.modelProb * 100).toFixed(1)}%</span>
@@ -531,65 +603,81 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 pt-1 border-t border-slate-900/[0.06] dark:border-white/[0.06]">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onToggleParlayLeg({
-                              id: opt.optionId,
-                              matchId: adjustedMatch.id,
-                              sport: adjustedMatch.sport,
-                              league: adjustedMatch.league,
-                              matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
-                              homeTeam: adjustedMatch.homeTeam,
-                              awayTeam: adjustedMatch.awayTeam,
-                              homeLogo: adjustedMatch.homeLogo,
-                              awayLogo: adjustedMatch.awayLogo,
-                              marketType: opt.marketType,
-                              selectionKey: opt.selectionKey,
-                              marketLabel: opt.label,
-                              line: opt.line,
-                              bookmaker: opt.bookmaker,
-                              odds: opt.odds,
-                              modelProb: opt.modelProb,
-                              pushProb: opt.pushProb,
-                              ev: opt.ev,
-                              modelType: selectedModel,
-                              homeLambda: adjustedMatch.homeLambda,
-                              awayLambda: adjustedMatch.awayLambda,
-                              homeElo: adjustedMatch.homeElo,
-                              awayElo: adjustedMatch.awayElo,
-                              bivariateCov: adjustedMatch.bivariateCov,
-                              rho: adjustedMatch.rho,
-                              alpha: adjustedMatch.alpha,
-                              mlFeatures: adjustedMatch.mlFeatures,
-                            })
-                          }
-                          className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                            inParlay
-                              ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
-                              : 'border-slate-900/[0.1] dark:border-white/[0.1] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]'
-                          }`}
-                        >
-                          <Layers className="h-3 w-3" />
-                          <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onPlaceDerivedBet(adjustedMatch, opt, selectedModel);
-                            setPlacedDerivedId(opt.optionId);
-                            setTimeout(() => {
-                              setPlacedDerivedId((prev) => (prev === opt.optionId ? null : prev));
-                            }, 1800);
-                          }}
-                          className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
-                            isPlaced || opt.ev > 0
-                              ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
-                              : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100 hover:opacity-90'
-                          }`}
-                        >
-                          {isPlaced ? 'OK' : 'Apostar'}
-                        </button>
+                        {opt.liveOutcome ? (
+                          <div
+                            className={`w-full py-1.5 text-center text-[11px] font-semibold rounded-md ${
+                              opt.liveOutcome === 'won'
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:bg-[#ABF43F]/15 dark:text-[#ABF43F]'
+                                : 'bg-[#FF3B4B]/12 text-[#FF3B4B]'
+                            }`}
+                          >
+                            {opt.liveOutcome === 'won'
+                              ? 'Condición cumplida en vivo'
+                              : 'Condición perdida en vivo'}
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onToggleParlayLeg({
+                                  id: opt.optionId,
+                                  matchId: adjustedMatch.id,
+                                  sport: adjustedMatch.sport,
+                                  league: adjustedMatch.league,
+                                  matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
+                                  homeTeam: adjustedMatch.homeTeam,
+                                  awayTeam: adjustedMatch.awayTeam,
+                                  homeLogo: adjustedMatch.homeLogo,
+                                  awayLogo: adjustedMatch.awayLogo,
+                                  marketType: opt.marketType,
+                                  selectionKey: opt.selectionKey,
+                                  marketLabel: opt.label,
+                                  line: opt.line,
+                                  bookmaker: opt.bookmaker,
+                                  odds: opt.odds,
+                                  modelProb: opt.modelProb,
+                                  pushProb: opt.pushProb,
+                                  ev: opt.ev,
+                                  modelType: selectedModel,
+                                  homeLambda: adjustedMatch.homeLambda,
+                                  awayLambda: adjustedMatch.awayLambda,
+                                  homeElo: adjustedMatch.homeElo,
+                                  awayElo: adjustedMatch.awayElo,
+                                  bivariateCov: adjustedMatch.bivariateCov,
+                                  rho: adjustedMatch.rho,
+                                  alpha: adjustedMatch.alpha,
+                                  mlFeatures: adjustedMatch.mlFeatures,
+                                })
+                              }
+                              className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                                inParlay
+                                  ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
+                                  : 'border-slate-900/[0.1] dark:border-white/[0.1] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]'
+                              }`}
+                            >
+                              <Layers className="h-3 w-3" />
+                              <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onPlaceDerivedBet(adjustedMatch, opt, selectedModel);
+                                setPlacedDerivedId(opt.optionId);
+                                setTimeout(() => {
+                                  setPlacedDerivedId((prev) => (prev === opt.optionId ? null : prev));
+                                }, 1800);
+                              }}
+                              className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                                isPlaced || opt.ev > 0
+                                  ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
+                                  : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100 hover:opacity-90'
+                              }`}
+                            >
+                              {isPlaced ? 'OK' : 'Apostar'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -1017,106 +1105,138 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
 
         {/* Sticky Execution Footer */}
         <div className="px-6 py-4 border-t border-slate-900/[0.08] dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.03] backdrop-blur-md shrink-0">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Stake sugerido ({bankrollConfig.strategy}) · Kelly completo:{' '}
-                <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                  {(evaluated.kellyFull * 100).toFixed(2)}%
-                </span>
-              </p>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Importe ({currencySymbol}):
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  step={0.5}
-                  value={stakeInput}
-                  onChange={(e) => setStakeInput(e.target.value)}
-                  className="w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-slate-900 dark:text-slate-50 focus:outline-none focus:ring-2 focus:ring-[#ABF43F]"
-                />
-                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {currentBankroll > 0
-                    ? `${(((Number(stakeInput) || 0) / currentBankroll) * 100).toFixed(2)}% bank`
-                    : ''}
-                </span>
+          {liveOutcome ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
+                  Mercado resuelto en vivo ({sideText})
+                </p>
+                <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                  La condición ya se cumplió con el marcador actual; el registro de nuevas apuestas está cerrado.
+                </p>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {(() => {
-                const totalsLegId = `${adjustedMatch.id}-totals-${selectedSide}-${pick.marketLine.line}`;
-                const inParlay = parlayLegIds.has(totalsLegId);
-                return (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onToggleParlayLeg({
-                        id: totalsLegId,
-                        matchId: adjustedMatch.id,
-                        sport: adjustedMatch.sport,
-                        league: adjustedMatch.league,
-                        matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
-                        homeTeam: adjustedMatch.homeTeam,
-                        awayTeam: adjustedMatch.awayTeam,
-                        homeLogo: adjustedMatch.homeLogo,
-                        awayLogo: adjustedMatch.awayLogo,
-                        marketType: 'totals',
-                        selectionKey: selectedSide,
-                        marketLabel: sideText,
-                        line: pick.marketLine.line,
-                        bookmaker: pick.marketLine.bookmaker,
-                        odds: evaluated.odds,
-                        modelProb: evaluated.modelProb,
-                        pushProb: evaluated.pushProb,
-                        ev: evaluated.ev,
-                        modelType: selectedModel,
-                        homeLambda: adjustedMatch.homeLambda,
-                        awayLambda: adjustedMatch.awayLambda,
-                        homeElo: adjustedMatch.homeElo,
-                        awayElo: adjustedMatch.awayElo,
-                        bivariateCov: adjustedMatch.bivariateCov,
-                        rho: adjustedMatch.rho,
-                        alpha: adjustedMatch.alpha,
-                        mlFeatures: adjustedMatch.mlFeatures,
-                      })
-                    }
-                    className={`px-3.5 py-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                      inParlay
-                        ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
-                        : 'border-slate-900/[0.12] dark:border-white/[0.12] text-slate-800 dark:text-slate-100 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
-                  </button>
-                );
-              })()}
-
-              <button
-                type="button"
-                onClick={handleConfirmBet}
-                className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ABF43F] ${
-                  justPlaced
-                    ? 'bg-[#ABF43F] text-[#090909]'
-                    : isPositiveEv
-                      ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
-                      : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-950'
+              <div
+                className={`px-4 py-2.5 rounded-lg text-sm font-semibold border whitespace-nowrap shrink-0 flex items-center justify-center gap-2 ${
+                  liveOutcome === 'won'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:bg-[#ABF43F]/15 dark:border-[#ABF43F]/45 dark:text-[#ABF43F]'
+                    : 'bg-[#FF3B4B]/15 border-[#FF3B4B]/40 text-[#FF3B4B]'
                 }`}
               >
-                {justPlaced ? (
+                {liveOutcome === 'won' ? (
                   <>
                     <Check className="h-4 w-4" />
-                    <span>Apuesta registrada</span>
+                    <span>Pronóstico ganado</span>
                   </>
                 ) : (
-                  <span>Registrar apuesta</span>
+                  <>
+                    <X className="h-4 w-4" />
+                    <span>Pronóstico perdido</span>
+                  </>
                 )}
-              </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Stake sugerido ({bankrollConfig.strategy}) · Kelly completo:{' '}
+                  <span className="font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                    {(evaluated.kellyFull * 100).toFixed(2)}%
+                  </span>
+                </p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Importe ({currencySymbol}):
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={0.5}
+                    value={stakeInput}
+                    onChange={(e) => setStakeInput(e.target.value)}
+                    className="w-28 px-2.5 py-1.5 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-slate-900 dark:text-slate-50 focus:outline-none focus:ring-2 focus:ring-[#ABF43F]"
+                  />
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {currentBankroll > 0
+                      ? `${(((Number(stakeInput) || 0) / currentBankroll) * 100).toFixed(2)}% bank`
+                      : ''}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {(() => {
+                  const totalsLegId = `${adjustedMatch.id}-totals-${selectedSide}-${pick.marketLine.line}`;
+                  const inParlay = parlayLegIds.has(totalsLegId);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleParlayLeg({
+                          id: totalsLegId,
+                          matchId: adjustedMatch.id,
+                          sport: adjustedMatch.sport,
+                          league: adjustedMatch.league,
+                          matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
+                          homeTeam: adjustedMatch.homeTeam,
+                          awayTeam: adjustedMatch.awayTeam,
+                          homeLogo: adjustedMatch.homeLogo,
+                          awayLogo: adjustedMatch.awayLogo,
+                          marketType: 'totals',
+                          selectionKey: selectedSide,
+                          marketLabel: sideText,
+                          line: pick.marketLine.line,
+                          bookmaker: pick.marketLine.bookmaker,
+                          odds: evaluated.odds,
+                          modelProb: evaluated.modelProb,
+                          pushProb: evaluated.pushProb,
+                          ev: evaluated.ev,
+                          modelType: selectedModel,
+                          homeLambda: adjustedMatch.homeLambda,
+                          awayLambda: adjustedMatch.awayLambda,
+                          homeElo: adjustedMatch.homeElo,
+                          awayElo: adjustedMatch.awayElo,
+                          bivariateCov: adjustedMatch.bivariateCov,
+                          rho: adjustedMatch.rho,
+                          alpha: adjustedMatch.alpha,
+                          mlFeatures: adjustedMatch.mlFeatures,
+                        })
+                      }
+                      className={`px-3.5 py-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                        inParlay
+                          ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
+                          : 'border-slate-900/[0.12] dark:border-white/[0.12] text-slate-800 dark:text-slate-100 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
+                    </button>
+                  );
+                })()}
+
+                <button
+                  type="button"
+                  onClick={handleConfirmBet}
+                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ABF43F] ${
+                    justPlaced
+                      ? 'bg-[#ABF43F] text-[#090909]'
+                      : isPositiveEv
+                        ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
+                        : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-950'
+                  }`}
+                >
+                  {justPlaced ? (
+                    <>
+                      <Check className="h-4 w-4" />
+                      <span>Apuesta registrada</span>
+                    </>
+                  ) : (
+                    <span>Registrar apuesta</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </aside>
     </div>

@@ -2100,7 +2100,62 @@ export function createApiApp() {
             teamTokensMatch(fm.homeTeam, homeQuery) &&
             teamTokensMatch(fm.awayTeam, awayQuery)
         );
-        if (!matched) continue;
+
+        if (!matched) {
+          // Also settle live matches where the bet condition is already mathematically decided
+          const liveMatched = cachedMatches.find(
+            (lm) =>
+              lm.status === 'live' &&
+              lm.liveScore &&
+              lm.sport === sport &&
+              teamTokensMatch(lm.homeTeam, homeQuery) &&
+              teamTokensMatch(lm.awayTeam, awayQuery)
+          );
+          if (!liveMatched || !liveMatched.liveScore) continue;
+
+          const lh = liveMatched.liveScore.home;
+          const la = liveMatched.liveScore.away;
+          const lTotal = lh + la;
+          let liveStatus: 'won' | 'lost' | null = null;
+          let liveReason = '';
+
+          if (selectionKey === 'btts_yes' && lh >= 1 && la >= 1) {
+            liveStatus = 'won';
+            liveReason = `En vivo ${lh}-${la} · Ambos equipos ya anotaron`;
+          } else if (selectionKey === 'btts_no' && lh >= 1 && la >= 1) {
+            liveStatus = 'lost';
+            liveReason = `En vivo ${lh}-${la} · Ambos equipos ya anotaron`;
+          } else if (
+            (marketType === 'totals' || selectionKey === 'over' || selectionKey === 'under') &&
+            Number.isFinite(line) &&
+            lTotal > line
+          ) {
+            liveStatus = side === 'over' ? 'won' : 'lost';
+            liveReason = `En vivo ${lh}-${la} · Total ${lTotal} ya superó ${side === 'over' ? 'Más' : 'Menos'} de ${line}`;
+          }
+
+          if (!liveStatus) continue;
+
+          const clvShift =
+            (seededUnit(`${betId}-${liveMatched.homeTeam}-${liveMatched.awayTeam}-clv`) - 0.56) *
+            0.08;
+          const closingOdds =
+            Number.isFinite(odds) && odds > 1.05
+              ? clamp(round2(odds * (1 + clvShift)), 1.05, 18.0)
+              : 1.9;
+
+          proposals.push({
+            betId,
+            suggestedStatus: liveStatus,
+            homeScore: lh,
+            awayScore: la,
+            scoreLabel: `${lh} - ${la} (En vivo)`,
+            closingOdds,
+            reason: liveReason,
+            matchedEvent: `${liveMatched.homeTeam} ${lh}-${la} ${liveMatched.awayTeam} (${liveMatched.league} · En vivo)`,
+          });
+          continue;
+        }
 
         const h = matched.homeScore;
         const a = matched.awayScore;
