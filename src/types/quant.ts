@@ -102,6 +102,8 @@ export interface LiveMatch {
   awayColor?: string;
   homeForm?: FormResult[];
   awayForm?: FormResult[];
+  homeRecentAvg?: { scored: number; conceded: number };
+  awayRecentAvg?: { scored: number; conceded: number };
   kickoffTime: string; // ISO string
   matchDay?: 'today' | 'tomorrow';
   status: 'prematch' | 'live';

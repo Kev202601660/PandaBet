@@ -397,6 +397,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                       pick.match.homeForm && pick.match.homeForm.length > 0
                         ? pick.match.homeForm
                         : null,
+                    recentAvg: pick.match.homeRecentAvg ?? null,
                   },
                   {
                     role: 'Visitante',
@@ -408,6 +409,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                       pick.match.awayForm && pick.match.awayForm.length > 0
                         ? pick.match.awayForm
                         : null,
+                    recentAvg: pick.match.awayRecentAvg ?? null,
                   },
                 ] as const
               ).map((team) => (
@@ -428,7 +430,16 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                       <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {team.name}
                       </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">{team.role}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {team.role}
+                        {team.recentAvg && (
+                          <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {' '}
+                            · Prom. {team.recentAvg.scored.toFixed(isHighScoring ? 1 : 2)} /{' '}
+                            {team.recentAvg.conceded.toFixed(isHighScoring ? 1 : 2)}
+                          </span>
+                        )}
+                      </p>
                     </div>
                   </div>
 

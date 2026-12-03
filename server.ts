@@ -402,8 +402,16 @@ function deriveLastFiveForm(
   return out;
 }
 
+interface TeamRecentSummary {
+  form: FormResult[];
+  formWinPct: number;
+  avgScored: number | null;
+  avgConceded: number | null;
+  sampleSize: number;
+}
+
 const ESPN_FORM_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
-const espnTeamFormCache = new Map<string, { form: FormResult[]; fetchedAt: number }>();
+const espnTeamFormCache = new Map<string, { summary: TeamRecentSummary | null; fetchedAt: number }>();
 
 function extractNumericScore(rawScore: unknown): number | null {
   if (typeof rawScore === 'number' && Number.isFinite(rawScore)) return rawScore;
@@ -423,19 +431,18 @@ function extractNumericScore(rawScore: unknown): number | null {
 }
 
 /**
- * Fetches genuine last-5 completed game results directly from ESPN's team schedule API
- * in chronological order (oldest -> most recent). Used for NFL, NCAAF, NBA, NHL,
- * and soccer competitions where ESPN's scoreboard omits `competitor.form`.
+ * Fetches genuine last-5 completed game results & real scored/conceded averages directly
+ * from ESPN's team schedule API in chronological order (oldest -> most recent).
  */
-async function fetchRealTeamLastFiveForm(
+async function fetchRealTeamRecentSummary(
   leaguePath: string,
   teamId: string
-): Promise<FormResult[] | null> {
+): Promise<TeamRecentSummary | null> {
   const cacheKey = `${leaguePath}:${teamId}`;
   const now = Date.now();
   const cached = espnTeamFormCache.get(cacheKey);
   if (cached && now - cached.fetchedAt < ESPN_FORM_CACHE_TTL_MS) {
-    return cached.form.length > 0 ? cached.form : null;
+    return cached.summary;
   }
 
   try {
@@ -464,6 +471,11 @@ async function fetchRealTeamLastFiveForm(
       .slice(-5);
 
     const form: FormResult[] = [];
+    let pts = 0;
+    let totalScored = 0;
+    let totalConceded = 0;
+    let scoreGames = 0;
+
     for (const ev of completedEvents) {
       const comps = ev.competitions?.[0]?.competitors ?? [];
       const me = comps.find(
@@ -472,33 +484,64 @@ async function fetchRealTeamLastFiveForm(
       if (!me) continue;
       const opp = comps.find((c) => c !== me);
 
+      const myScore = extractNumericScore(me.score);
+      const oppScore = extractNumericScore(opp?.score);
+      if (myScore !== null && oppScore !== null && myScore >= 0 && oppScore >= 0) {
+        totalScored += myScore;
+        totalConceded += oppScore;
+        scoreGames += 1;
+      }
+
       if (me.winner === true) {
         form.push('G');
+        pts += 1;
       } else if (opp?.winner === true) {
         form.push('P');
-      } else {
-        const myScore = extractNumericScore(me.score);
-        const oppScore = extractNumericScore(opp?.score);
-        if (myScore !== null && oppScore !== null) {
-          if (myScore > oppScore) form.push('G');
-          else if (myScore < oppScore) form.push('P');
-          else form.push('E');
+      } else if (myScore !== null && oppScore !== null) {
+        if (myScore > oppScore) {
+          form.push('G');
+          pts += 1;
+        } else if (myScore < oppScore) {
+          form.push('P');
+        } else {
+          form.push('E');
+          pts += 0.5;
         }
       }
     }
 
-    espnTeamFormCache.set(cacheKey, { form, fetchedAt: now });
-    return form.length > 0 ? form : null;
+    const summary: TeamRecentSummary | null =
+      form.length > 0
+        ? {
+            form,
+            formWinPct: pts / form.length,
+            avgScored: scoreGames >= 2 ? round2(totalScored / scoreGames) : null,
+            avgConceded: scoreGames >= 2 ? round2(totalConceded / scoreGames) : null,
+            sampleSize: form.length,
+          }
+        : null;
+
+    espnTeamFormCache.set(cacheKey, { summary, fetchedAt: now });
+    return summary;
   } catch {
     return null;
   }
 }
 
+function getSportLambdaBounds(sport: SportId, league?: string): { min: number; max: number; eloFormSpan: number } {
+  if (sport === 'nba') return { min: 95, max: 136, eloFormSpan: 76 };
+  if (sport === 'nhl') return { min: 1.9, max: 4.8, eloFormSpan: 64 };
+  if (sport === 'football') {
+    const isCollege = typeof league === 'string' && /ncaa|college/i.test(league);
+    return { min: isCollege ? 11 : 12, max: isCollege ? 48 : 42, eloFormSpan: 84 };
+  }
+  return { min: 0.5, max: 3.2, eloFormSpan: 84 };
+}
+
 async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<void> {
   const uniqueTargets = new Map<string, { leaguePath: string; teamId: string }>();
 
-  const collectTarget = (teamName: string, sport: SportId, existingForm?: FormResult[]) => {
-    if (existingForm && existingForm.length > 0) return;
+  const collectTarget = (teamName: string, sport: SportId) => {
     const meta = lookupEspnTeamMeta(teamName, sport);
     if (!meta?.espnId || !meta.espnLeaguePath) return;
     const key = `${meta.espnLeaguePath}:${meta.espnId}`;
@@ -508,33 +551,125 @@ async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<
   };
 
   for (const m of matches) {
-    collectTarget(m.homeTeam, m.sport, m.homeForm);
-    collectTarget(m.awayTeam, m.sport, m.awayForm);
+    collectTarget(m.homeTeam, m.sport);
+    collectTarget(m.awayTeam, m.sport);
   }
 
   if (uniqueTargets.size === 0) return;
 
-  const resolvedMap = new Map<string, FormResult[]>();
-  await mapWithConcurrency(Array.from(uniqueTargets.entries()), 16, async ([key, target]) => {
-    const form = await fetchRealTeamLastFiveForm(target.leaguePath, target.teamId);
-    if (form && form.length > 0) {
-      resolvedMap.set(key, form);
+  const resolvedMap = new Map<string, TeamRecentSummary>();
+  await mapWithConcurrency(Array.from(uniqueTargets.entries()), 20, async ([key, target]) => {
+    const summary = await fetchRealTeamRecentSummary(target.leaguePath, target.teamId);
+    if (summary) {
+      resolvedMap.set(key, summary);
     }
   });
 
   for (const m of matches) {
-    if (!m.homeForm || m.homeForm.length === 0) {
-      const meta = lookupEspnTeamMeta(m.homeTeam, m.sport);
-      if (meta?.espnId && meta.espnLeaguePath) {
-        const realForm = resolvedMap.get(`${meta.espnLeaguePath}:${meta.espnId}`);
-        if (realForm) m.homeForm = realForm;
+    const hadScoreboardHomeForm = Boolean(m.homeForm && m.homeForm.length > 0);
+    const hadScoreboardAwayForm = Boolean(m.awayForm && m.awayForm.length > 0);
+
+    const homeMeta = lookupEspnTeamMeta(m.homeTeam, m.sport);
+    const awayMeta = lookupEspnTeamMeta(m.awayTeam, m.sport);
+    const homeSummary =
+      homeMeta?.espnId && homeMeta.espnLeaguePath
+        ? resolvedMap.get(`${homeMeta.espnLeaguePath}:${homeMeta.espnId}`)
+        : undefined;
+    const awaySummary =
+      awayMeta?.espnId && awayMeta.espnLeaguePath
+        ? resolvedMap.get(`${awayMeta.espnLeaguePath}:${awayMeta.espnId}`)
+        : undefined;
+
+    const bounds = getSportLambdaBounds(m.sport, m.league);
+
+    // 1. Hydrate real last-5 form & apply 20%-equivalent Elo momentum when scoreboard omitted form
+    if (homeSummary) {
+      if (!hadScoreboardHomeForm) {
+        m.homeForm = homeSummary.form;
+        const conf = Math.min(1, homeSummary.sampleSize / 5);
+        const eloShift = Math.round((homeSummary.formWinPct - 0.5) * bounds.eloFormSpan * conf);
+        m.homeElo = clamp(m.homeElo + eloShift, 1200, 2250);
+      }
+      if (homeSummary.avgScored !== null && homeSummary.avgConceded !== null) {
+        m.homeRecentAvg = {
+          scored: homeSummary.avgScored,
+          conceded: homeSummary.avgConceded,
+        };
       }
     }
-    if (!m.awayForm || m.awayForm.length === 0) {
-      const meta = lookupEspnTeamMeta(m.awayTeam, m.sport);
-      if (meta?.espnId && meta.espnLeaguePath) {
-        const realForm = resolvedMap.get(`${meta.espnLeaguePath}:${meta.espnId}`);
-        if (realForm) m.awayForm = realForm;
+
+    if (awaySummary) {
+      if (!hadScoreboardAwayForm) {
+        m.awayForm = awaySummary.form;
+        const conf = Math.min(1, awaySummary.sampleSize / 5);
+        const eloShift = Math.round((awaySummary.formWinPct - 0.5) * bounds.eloFormSpan * conf);
+        m.awayElo = clamp(m.awayElo + eloShift, 1200, 2250);
+      }
+      if (awaySummary.avgScored !== null && awaySummary.avgConceded !== null) {
+        m.awayRecentAvg = {
+          scored: awaySummary.avgScored,
+          conceded: awaySummary.avgConceded,
+        };
+      }
+    }
+
+    // 2. Blend real last-5 offensive/defensive scoring averages into expected lambdas & ML features
+    const prevTotal = Math.max(0.5, m.homeLambda + m.awayLambda);
+
+    if (
+      homeSummary?.avgScored !== null &&
+      homeSummary?.avgConceded !== null &&
+      homeSummary !== undefined &&
+      awaySummary?.avgScored !== null &&
+      awaySummary?.avgConceded !== null &&
+      awaySummary !== undefined
+    ) {
+      const sampleFactor = Math.min(homeSummary.sampleSize, awaySummary.sampleSize, 5) / 5;
+      // Statistically disciplined 22% blend so recent 5-game form shifts totals & sides cleanly without overfitting
+      const blend = 0.22 * sampleFactor;
+
+      const recentHomeExp = (homeSummary.avgScored + awaySummary.avgConceded) / 2;
+      const recentAwayExp = (awaySummary.avgScored + homeSummary.avgConceded) / 2;
+
+      m.homeLambda = round2(
+        clamp(m.homeLambda * (1 - blend) + recentHomeExp * blend, bounds.min, bounds.max)
+      );
+      m.awayLambda = round2(
+        clamp(m.awayLambda * (1 - blend) + recentAwayExp * blend, bounds.min, bounds.max)
+      );
+      m.homeXgAvg = m.homeLambda;
+      m.awayXgAvg = m.awayLambda;
+
+      // Sync pace, defensive fragility & shot-quality ML features with real recent 5-game tempo
+      const recentTotal = recentHomeExp + recentAwayExp;
+      const tempoRatio = clamp(recentTotal / prevTotal, 0.82, 1.22);
+      const recentConcededTotal = homeSummary.avgConceded + awaySummary.avgConceded;
+      const defRatio = clamp(recentConcededTotal / prevTotal, 0.82, 1.22);
+      const formStrengthBoost = ((homeSummary.formWinPct + awaySummary.formWinPct) - 1) * 0.08;
+
+      m.mlFeatures = {
+        ...m.mlFeatures,
+        paceIndex: round2(clamp(m.mlFeatures.paceIndex * 0.75 + tempoRatio * 0.25, 0.82, 1.25)),
+        defensiveFragility: round2(
+          clamp(m.mlFeatures.defensiveFragility * 0.75 + defRatio * 0.25, 0.82, 1.25)
+        ),
+        shotQualityDiff: round2(clamp(m.mlFeatures.shotQualityDiff + formStrengthBoost, -0.25, 0.25)),
+      };
+    } else if (homeSummary || awaySummary) {
+      // Single-side recent average available: apply gentle 12% offensive blend on the available side
+      if (homeSummary?.avgScored !== null && homeSummary !== undefined) {
+        const w = 0.12 * (Math.min(homeSummary.sampleSize, 5) / 5);
+        m.homeLambda = round2(
+          clamp(m.homeLambda * (1 - w) + homeSummary.avgScored * w, bounds.min, bounds.max)
+        );
+        m.homeXgAvg = m.homeLambda;
+      }
+      if (awaySummary?.avgScored !== null && awaySummary !== undefined) {
+        const w = 0.12 * (Math.min(awaySummary.sampleSize, 5) / 5);
+        m.awayLambda = round2(
+          clamp(m.awayLambda * (1 - w) + awaySummary.avgScored * w, bounds.min, bounds.max)
+        );
+        m.awayXgAvg = m.awayLambda;
       }
     }
   }
