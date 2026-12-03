@@ -157,6 +157,8 @@ interface EspnTeamMeta {
   logo?: string;
   abbr?: string;
   color?: string;
+  espnId?: string;
+  espnLeaguePath?: string;
 }
 
 const espnTeamDirectory = new Map<string, EspnTeamMeta>();
@@ -200,13 +202,30 @@ const ESPN_TEAM_DIRECTORY_ENDPOINTS: Array<{ path: string; sport: SportId }> = [
 ];
 
 function registerEspnTeamMeta(sport: SportId, rawNames: Array<string | undefined>, meta: EspnTeamMeta): void {
-  if (!meta.logo) return;
+  if (!meta.logo && !meta.espnId) return;
   for (const raw of rawNames) {
     if (!raw) continue;
     const exact = raw.trim().toLowerCase();
     const norm = normalizeTeamKey(raw);
-    espnTeamDirectory.set(`${sport}:${exact}`, meta);
-    if (norm) espnTeamDirectory.set(`${sport}:${norm}`, meta);
+    const prevExact = espnTeamDirectory.get(`${sport}:${exact}`);
+    const merged: EspnTeamMeta = {
+      logo: meta.logo ?? prevExact?.logo,
+      abbr: meta.abbr ?? prevExact?.abbr,
+      color: meta.color ?? prevExact?.color,
+      espnId: meta.espnId ?? prevExact?.espnId,
+      espnLeaguePath: meta.espnLeaguePath ?? prevExact?.espnLeaguePath,
+    };
+    espnTeamDirectory.set(`${sport}:${exact}`, merged);
+    if (norm) {
+      const prevNorm = espnTeamDirectory.get(`${sport}:${norm}`);
+      espnTeamDirectory.set(`${sport}:${norm}`, {
+        logo: merged.logo ?? prevNorm?.logo,
+        abbr: merged.abbr ?? prevNorm?.abbr,
+        color: merged.color ?? prevNorm?.color,
+        espnId: merged.espnId ?? prevNorm?.espnId,
+        espnLeaguePath: merged.espnLeaguePath ?? prevNorm?.espnLeaguePath,
+      });
+    }
   }
 }
 
@@ -232,6 +251,7 @@ async function ensureEspnTeamDirectory(): Promise<void> {
               leagues?: Array<{
                 teams?: Array<{
                   team?: {
+                    id?: string;
                     displayName?: string;
                     shortDisplayName?: string;
                     name?: string;
@@ -245,16 +265,17 @@ async function ensureEspnTeamDirectory(): Promise<void> {
             }>;
           };
 
+          const leaguePath = ep.path.replace(/\/teams$/, '');
           const teams = json?.sports?.[0]?.leagues?.[0]?.teams ?? [];
           for (const item of teams) {
             const t = item.team;
             const logo = t?.logos?.[0]?.href;
-            if (!t || !logo) continue;
+            if (!t || (!logo && !t.id)) continue;
             const color = t.color && /^[0-9a-fA-F]{6}$/.test(t.color) ? `#${t.color}` : undefined;
             registerEspnTeamMeta(
               ep.sport,
               [t.displayName, t.shortDisplayName, t.name, t.location],
-              { logo, abbr: t.abbreviation, color }
+              { logo, abbr: t.abbreviation, color, espnId: t.id, espnLeaguePath: leaguePath }
             );
           }
         } catch {
@@ -381,6 +402,144 @@ function deriveLastFiveForm(
   return out;
 }
 
+const ESPN_FORM_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+const espnTeamFormCache = new Map<string, { form: FormResult[]; fetchedAt: number }>();
+
+function extractNumericScore(rawScore: unknown): number | null {
+  if (typeof rawScore === 'number' && Number.isFinite(rawScore)) return rawScore;
+  if (typeof rawScore === 'string') {
+    const n = Number.parseFloat(rawScore);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (rawScore && typeof rawScore === 'object') {
+    const obj = rawScore as { value?: unknown; displayValue?: unknown };
+    if (typeof obj.value === 'number' && Number.isFinite(obj.value)) return obj.value;
+    if (typeof obj.displayValue === 'string') {
+      const n = Number.parseFloat(obj.displayValue);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fetches genuine last-5 completed game results directly from ESPN's team schedule API
+ * in chronological order (oldest -> most recent). Used for NFL, NCAAF, NBA, NHL,
+ * and soccer competitions where ESPN's scoreboard omits `competitor.form`.
+ */
+async function fetchRealTeamLastFiveForm(
+  leaguePath: string,
+  teamId: string
+): Promise<FormResult[] | null> {
+  const cacheKey = `${leaguePath}:${teamId}`;
+  const now = Date.now();
+  const cached = espnTeamFormCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < ESPN_FORM_CACHE_TTL_MS) {
+    return cached.form.length > 0 ? cached.form : null;
+  }
+
+  try {
+    const url = `https://site.api.espn.com/apis/site/v2/sports/${leaguePath}/teams/${encodeURIComponent(teamId)}/schedule`;
+    const json = (await fetchJsonWithTimeout(url, 3500)) as {
+      events?: Array<{
+        date?: string;
+        competitions?: Array<{
+          status?: { type?: { completed?: boolean; state?: string } };
+          competitors?: Array<{
+            id?: string;
+            winner?: boolean;
+            score?: unknown;
+            team?: { id?: string };
+          }>;
+        }>;
+      }>;
+    };
+
+    const completedEvents = (json?.events ?? [])
+      .filter((ev) => {
+        const st = ev.competitions?.[0]?.status?.type;
+        return st?.completed === true || st?.state === 'post';
+      })
+      .sort((a, b) => new Date(a.date ?? 0).getTime() - new Date(b.date ?? 0).getTime())
+      .slice(-5);
+
+    const form: FormResult[] = [];
+    for (const ev of completedEvents) {
+      const comps = ev.competitions?.[0]?.competitors ?? [];
+      const me = comps.find(
+        (c) => String(c.id ?? '') === teamId || String(c.team?.id ?? '') === teamId
+      );
+      if (!me) continue;
+      const opp = comps.find((c) => c !== me);
+
+      if (me.winner === true) {
+        form.push('G');
+      } else if (opp?.winner === true) {
+        form.push('P');
+      } else {
+        const myScore = extractNumericScore(me.score);
+        const oppScore = extractNumericScore(opp?.score);
+        if (myScore !== null && oppScore !== null) {
+          if (myScore > oppScore) form.push('G');
+          else if (myScore < oppScore) form.push('P');
+          else form.push('E');
+        }
+      }
+    }
+
+    espnTeamFormCache.set(cacheKey, { form, fetchedAt: now });
+    return form.length > 0 ? form : null;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<void> {
+  const uniqueTargets = new Map<string, { leaguePath: string; teamId: string }>();
+
+  const collectTarget = (teamName: string, sport: SportId, existingForm?: FormResult[]) => {
+    if (existingForm && existingForm.length > 0) return;
+    const meta = lookupEspnTeamMeta(teamName, sport);
+    if (!meta?.espnId || !meta.espnLeaguePath) return;
+    const key = `${meta.espnLeaguePath}:${meta.espnId}`;
+    if (!uniqueTargets.has(key)) {
+      uniqueTargets.set(key, { leaguePath: meta.espnLeaguePath, teamId: meta.espnId });
+    }
+  };
+
+  for (const m of matches) {
+    collectTarget(m.homeTeam, m.sport, m.homeForm);
+    collectTarget(m.awayTeam, m.sport, m.awayForm);
+  }
+
+  if (uniqueTargets.size === 0) return;
+
+  const resolvedMap = new Map<string, FormResult[]>();
+  await mapWithConcurrency(Array.from(uniqueTargets.entries()), 16, async ([key, target]) => {
+    const form = await fetchRealTeamLastFiveForm(target.leaguePath, target.teamId);
+    if (form && form.length > 0) {
+      resolvedMap.set(key, form);
+    }
+  });
+
+  for (const m of matches) {
+    if (!m.homeForm || m.homeForm.length === 0) {
+      const meta = lookupEspnTeamMeta(m.homeTeam, m.sport);
+      if (meta?.espnId && meta.espnLeaguePath) {
+        const realForm = resolvedMap.get(`${meta.espnLeaguePath}:${meta.espnId}`);
+        if (realForm) m.homeForm = realForm;
+      }
+    }
+    if (!m.awayForm || m.awayForm.length === 0) {
+      const meta = lookupEspnTeamMeta(m.awayTeam, m.sport);
+      if (meta?.espnId && meta.espnLeaguePath) {
+        const realForm = resolvedMap.get(`${meta.espnLeaguePath}:${meta.espnId}`);
+        if (realForm) m.awayForm = realForm;
+      }
+    }
+  }
+}
+
 interface RealTeamSignals {
   winPct?: number; // 0..1 overall
   splitWinPct?: number; // homeWinPct for home team, roadWinPct for away team
@@ -404,12 +563,14 @@ interface RealEspnOdds {
 }
 
 interface EspnCompetitorRaw {
+  id?: string;
   homeAway?: string;
   score?: string;
   form?: string;
   records?: Array<{ name?: string; summary?: string; type?: string }>;
   statistics?: Array<{ name?: string; displayValue?: string }>;
   team?: {
+    id?: string;
     displayName?: string;
     abbreviation?: string;
     logo?: string;
@@ -1352,8 +1513,6 @@ async function fetchFromTheOddsApi(apiKey: string): Promise<LiveMatch[]> {
             awayAbbr: awayMeta?.abbr,
             homeColor: homeMeta?.color,
             awayColor: awayMeta?.color,
-            homeForm: deriveLastFiveForm(ev.home_team, cfg.sport, params.homeElo),
-            awayForm: deriveLastFiveForm(ev.away_team, cfg.sport, params.awayElo),
             kickoffTime: ev.commence_time,
             matchDay,
             status: 'prematch',
@@ -1630,30 +1789,33 @@ async function fetchFromEspnLiveApi(): Promise<EspnFetchResult> {
         const normalizeHex = (raw?: string) =>
           raw && /^[0-9a-fA-F]{6}$/.test(raw) ? `#${raw}` : undefined;
 
-        const homeForm =
-          parseEspnForm(home?.form) ??
-          deriveLastFiveForm(homeName, ep.sport, params.homeElo, home?.records?.[0]?.summary);
-        const awayForm =
-          parseEspnForm(away?.form) ??
-          deriveLastFiveForm(awayName, ep.sport, params.awayElo, away?.records?.[0]?.summary);
+        const homeForm = parseEspnForm(home?.form) ?? undefined;
+        const awayForm = parseEspnForm(away?.form) ?? undefined;
 
         const homeLogo = resolveRealLogo(homeName, home?.team?.logo, ep.sport);
         const awayLogo = resolveRealLogo(awayName, away?.team?.logo, ep.sport);
         const homeColor = normalizeHex(home?.team?.color);
         const awayColor = normalizeHex(away?.team?.color);
+        const leaguePath = ep.path.replace(/\/scoreboard$/, '');
+        const homeEspnId = home?.team?.id ?? home?.id;
+        const awayEspnId = away?.team?.id ?? away?.id;
 
-        if (homeLogo) {
+        if (homeLogo || homeEspnId) {
           registerEspnTeamMeta(ep.sport, [homeName], {
             logo: homeLogo,
             abbr: home?.team?.abbreviation,
             color: homeColor,
+            espnId: homeEspnId,
+            espnLeaguePath: leaguePath,
           });
         }
-        if (awayLogo) {
+        if (awayLogo || awayEspnId) {
           registerEspnTeamMeta(ep.sport, [awayName], {
             logo: awayLogo,
             abbr: away?.team?.abbreviation,
             color: awayColor,
+            espnId: awayEspnId,
+            espnLeaguePath: leaguePath,
           });
         }
 
@@ -1803,6 +1965,9 @@ async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
       (m) => m.status === 'live' || classifyMatchDay(m.kickoffTime) !== null
     );
     activeFeedSource = 'market-feed';
+  } else {
+    // Hydrate genuine last-5 completed game results from ESPN team schedules (NFL, NCAAF, NBA, NHL & cups)
+    await enrichMatchesWithRealLastFiveForm(merged);
   }
 
   // Sort all matches across all sports strictly in chronological kickoff order

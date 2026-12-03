@@ -379,6 +379,9 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
               <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                 Racha de los últimos 5 partidos
               </h3>
+              <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                Antiguo → Reciente
+              </span>
             </div>
 
             <div className="space-y-2.5">
@@ -393,7 +396,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                     form:
                       pick.match.homeForm && pick.match.homeForm.length > 0
                         ? pick.match.homeForm
-                        : (['G', 'G', 'E', 'P', 'G'] as FormResult[]),
+                        : null,
                   },
                   {
                     role: 'Visitante',
@@ -404,7 +407,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                     form:
                       pick.match.awayForm && pick.match.awayForm.length > 0
                         ? pick.match.awayForm
-                        : (['G', 'P', 'E', 'G', 'P'] as FormResult[]),
+                        : null,
                   },
                 ] as const
               ).map((team) => (
@@ -433,18 +436,24 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                     className="flex items-center gap-1.5 shrink-0"
                     aria-label={`Últimos 5 partidos de ${team.name}`}
                   >
-                    {team.form.slice(-5).map((res, idx) => {
-                      const badge = FORM_BADGE_STYLES[res];
-                      return (
-                        <span
-                          key={`${team.role}-${idx}`}
-                          title={badge.title}
-                          className={`h-7 w-7 rounded-md font-mono text-xs font-bold flex items-center justify-center ${badge.className}`}
-                        >
-                          {res}
-                        </span>
-                      );
-                    })}
+                    {team.form ? (
+                      team.form.slice(-5).map((res, idx) => {
+                        const badge = FORM_BADGE_STYLES[res];
+                        return (
+                          <span
+                            key={`${team.role}-${idx}`}
+                            title={badge.title}
+                            className={`h-7 w-7 rounded-md font-mono text-xs font-bold flex items-center justify-center ${badge.className}`}
+                          >
+                            {res}
+                          </span>
+                        );
+                      })
+                    ) : (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        Sin datos recientes
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
