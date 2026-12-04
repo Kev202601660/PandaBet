@@ -323,6 +323,285 @@ function resolveRealLogo(teamName: string, apiLogo?: string, sport?: SportId): s
   return REAL_TEAM_LOGOS[teamName.trim().toLowerCase()];
 }
 
+interface TheSportsDbTeamRaw {
+  strTeam?: string;
+  strTeamShort?: string | null;
+  strTeamAlternate?: string | null;
+  strSport?: string | null;
+  strBadge?: string | null;
+  strTeamBadge?: string | null;
+}
+
+const secondaryLogoCache = new Map<string, { logo: string | null; fetchedAt: number }>();
+const SECONDARY_LOGO_HIT_TTL_MS = 24 * 60 * 60 * 1000;
+const SECONDARY_LOGO_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+let secondaryLogoRateLimitedUntil = 0;
+
+function mapSportToTheSportsDb(sport: SportId): string {
+  switch (sport) {
+    case 'soccer':
+      return 'soccer';
+    case 'nba':
+      return 'basketball';
+    case 'nhl':
+      return 'ice hockey';
+    case 'football':
+      return 'american football';
+  }
+}
+
+function stripDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’`]/g, '')
+    .trim();
+}
+
+function buildTheSportsDbQueries(teamName: string): string[] {
+  const queries: string[] = [];
+  const pushUnique = (q: string) => {
+    const cleaned = q.replace(/\s+/g, ' ').trim();
+    if (cleaned.length >= 3 && !queries.some((x) => x.toLowerCase() === cleaned.toLowerCase())) {
+      queries.push(cleaned);
+    }
+  };
+
+  pushUnique(teamName);
+  const ascii = stripDiacritics(teamName);
+  pushUnique(ascii);
+
+  // Strip common regional club prefixes/suffixes (e.g. "Real Jaen CF" -> "Real Jaen", "RSB Berkane" -> "Berkane", "CD Extremadura" -> "Extremadura")
+  const trimmedAffixes = ascii
+    .replace(/^(fc|cf|cd|ce|ud|sd|ca|ad|ac|as|sc|rc|ue|rsb|rs|mc|us|js|cr|cs|al)\s+/i, '')
+    .replace(/\s+(fc|cf|cd|ce|ud|sd|ca|ad|ac|as|sc|rc|afc|club)$/i, '')
+    .trim();
+  pushUnique(trimmedAffixes);
+
+  return queries.slice(0, 2);
+}
+
+function scoreTheSportsDbCandidate(
+  teamName: string,
+  sport: SportId,
+  candidate: TheSportsDbTeamRaw
+): number {
+  const badge = candidate.strBadge || candidate.strTeamBadge || '';
+  if (!badge || !badge.startsWith('http')) return -1;
+
+  const expectedSport = mapSportToTheSportsDb(sport);
+  const candSport = (candidate.strSport || '').trim().toLowerCase();
+  if (candSport && candSport !== expectedSport) return -1;
+
+  const targetBare = stripDiacritics(teamName).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const targetNorm = normalizeTeamKey(teamName);
+  const targetTokens = new Set(targetNorm.split(' ').filter((w) => w.length >= 3));
+
+  const candidateNames = [
+    candidate.strTeam,
+    candidate.strTeamShort,
+    ...(candidate.strTeamAlternate ? candidate.strTeamAlternate.split(',') : []),
+  ]
+    .map((n) => (n ?? '').trim())
+    .filter(Boolean);
+
+  let bestScore = -1;
+  for (const rawName of candidateNames) {
+    const candBare = stripDiacritics(rawName).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const candNorm = normalizeTeamKey(rawName);
+    if (!candBare && !candNorm) continue;
+
+    if (candBare === targetBare) {
+      bestScore = Math.max(bestScore, 100);
+      continue;
+    }
+    if (targetNorm && candNorm && candNorm === targetNorm) {
+      bestScore = Math.max(bestScore, 95);
+      continue;
+    }
+    if (
+      targetNorm.length >= 4 &&
+      candNorm.length >= 4 &&
+      (candNorm.includes(targetNorm) || targetNorm.includes(candNorm))
+    ) {
+      bestScore = Math.max(bestScore, 80);
+      continue;
+    }
+
+    const candTokens = candNorm.split(' ').filter((w) => w.length >= 3);
+    if (targetTokens.size > 0 && candTokens.length > 0) {
+      let overlap = 0;
+      for (const tok of candTokens) {
+        if (targetTokens.has(tok)) overlap += 1;
+      }
+      const unionSize = new Set([...targetTokens, ...candTokens]).size;
+      const jaccard = unionSize > 0 ? overlap / unionSize : 0;
+      if (overlap >= 1 && jaccard >= 0.5) {
+        bestScore = Math.max(bestScore, Math.round(55 + jaccard * 25));
+      }
+    }
+  }
+
+  return bestScore;
+}
+
+async function fetchSecondaryTeamLogo(
+  teamName: string,
+  sport: SportId
+): Promise<{ logo?: string; didNetworkCall: boolean }> {
+  const primary = resolveRealLogo(teamName, undefined, sport);
+  if (primary) return { logo: primary, didNetworkCall: false };
+
+  const cacheKey = `${sport}:${stripDiacritics(teamName).toLowerCase()}`;
+  const now = Date.now();
+  const cached = secondaryLogoCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.logo ? SECONDARY_LOGO_HIT_TTL_MS : SECONDARY_LOGO_MISS_TTL_MS;
+    if (now - cached.fetchedAt < ttl) {
+      return { logo: cached.logo ?? undefined, didNetworkCall: false };
+    }
+  }
+
+  if (now < secondaryLogoRateLimitedUntil) {
+    return { logo: undefined, didNetworkCall: false };
+  }
+
+  const apiKey = process.env.THESPORTSDB_API_KEY?.trim() || '123';
+  const queries = buildTheSportsDbQueries(teamName);
+  let didNetworkCall = false;
+
+  for (const query of queries) {
+    if (Date.now() < secondaryLogoRateLimitedUntil) break;
+    didNetworkCall = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const url = `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(apiKey)}/searchteams.php?t=${encodeURIComponent(query)}`;
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'PandaBet/2.0 (Secondary Logo Resolver)',
+          Accept: 'application/json',
+        },
+      });
+      if (res.status === 429) {
+        secondaryLogoRateLimitedUntil = Date.now() + 60_000;
+        break;
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        // TheSportsDB returns an HTML page when burst rate-limited
+        if (contentType.includes('text/html')) {
+          secondaryLogoRateLimitedUntil = Date.now() + 60_000;
+        }
+        break;
+      }
+      const json = (await res.json()) as { teams?: TheSportsDbTeamRaw[] | null };
+      const candidates = Array.isArray(json?.teams) ? json.teams : [];
+
+      let bestLogo: string | undefined;
+      let bestScore = 0;
+      for (const cand of candidates) {
+        const score = scoreTheSportsDbCandidate(teamName, sport, cand);
+        if (score > bestScore) {
+          bestScore = score;
+          bestLogo = (cand.strBadge || cand.strTeamBadge || undefined) ?? undefined;
+        }
+      }
+
+      if (bestLogo && bestScore >= 60) {
+        secondaryLogoCache.set(cacheKey, { logo: bestLogo, fetchedAt: Date.now() });
+        registerEspnTeamMeta(sport, [teamName], { logo: bestLogo });
+        return { logo: bestLogo, didNetworkCall };
+      }
+    } catch {
+      // Ignore transient network errors on secondary source
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Only cache a negative miss if we weren't aborted by a rate-limit cooldown
+  if (Date.now() >= secondaryLogoRateLimitedUntil) {
+    secondaryLogoCache.set(cacheKey, { logo: null, fetchedAt: Date.now() });
+  }
+  return { logo: undefined, didNetworkCall };
+}
+
+async function enrichMissingLogosFromSecondarySource<
+  T extends {
+    sport: SportId;
+    homeTeam: string;
+    awayTeam: string;
+    homeLogo?: string;
+    awayLogo?: string;
+  },
+>(items: T[], maxLookups = 20): Promise<void> {
+  const missingByKey = new Map<string, { sport: SportId; teamName: string }>();
+
+  for (const item of items) {
+    if (!item.homeLogo) {
+      const fromDir = resolveRealLogo(item.homeTeam, undefined, item.sport);
+      if (fromDir) {
+        item.homeLogo = fromDir;
+      } else {
+        const key = `${item.sport}:${stripDiacritics(item.homeTeam).toLowerCase()}`;
+        if (!missingByKey.has(key)) {
+          missingByKey.set(key, { sport: item.sport, teamName: item.homeTeam });
+        }
+      }
+    }
+    if (!item.awayLogo) {
+      const fromDir = resolveRealLogo(item.awayTeam, undefined, item.sport);
+      if (fromDir) {
+        item.awayLogo = fromDir;
+      } else {
+        const key = `${item.sport}:${stripDiacritics(item.awayTeam).toLowerCase()}`;
+        if (!missingByKey.has(key)) {
+          missingByKey.set(key, { sport: item.sport, teamName: item.awayTeam });
+        }
+      }
+    }
+  }
+
+  if (missingByKey.size === 0) return;
+
+  const resolvedMap = new Map<string, string>();
+  let lookupsDone = 0;
+
+  for (const [key, entry] of missingByKey.entries()) {
+    if (lookupsDone >= maxLookups) break;
+    if (Date.now() < secondaryLogoRateLimitedUntil) break;
+
+    const { logo, didNetworkCall } = await fetchSecondaryTeamLogo(entry.teamName, entry.sport);
+    if (logo) {
+      resolvedMap.set(key, logo);
+    }
+    if (didNetworkCall) {
+      lookupsDone += 1;
+      // Gentle spacing between uncached TheSportsDB calls to stay under free-tier burst limit
+      if (lookupsDone < maxLookups && Date.now() >= secondaryLogoRateLimitedUntil) {
+        await new Promise((r) => setTimeout(r, 180));
+      }
+    }
+  }
+
+  if (resolvedMap.size === 0) return;
+
+  for (const item of items) {
+    if (!item.homeLogo) {
+      const key = `${item.sport}:${stripDiacritics(item.homeTeam).toLowerCase()}`;
+      const found = resolvedMap.get(key);
+      if (found) item.homeLogo = found;
+    }
+    if (!item.awayLogo) {
+      const key = `${item.sport}:${stripDiacritics(item.awayTeam).toLowerCase()}`;
+      const found = resolvedMap.get(key);
+      if (found) item.awayLogo = found;
+    }
+  }
+}
+
 function getEspnDateYmd(date: Date, timeZone = 'Etc/GMT+6'): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -2101,8 +2380,12 @@ async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
     );
     activeFeedSource = 'market-feed';
   } else {
-    // Hydrate genuine last-5 completed game results from ESPN team schedules (NFL, NCAAF, NBA, NHL & cups)
-    await enrichMatchesWithRealLastFiveForm(merged);
+    // Hydrate genuine last-5 completed game results from ESPN team schedules
+    // and backfill any missing team logos via secondary source (TheSportsDB) concurrently
+    await Promise.all([
+      enrichMatchesWithRealLastFiveForm(merged),
+      enrichMissingLogosFromSecondarySource(merged, 20),
+    ]);
   }
 
   // Sort all matches across all sports strictly in chronological kickoff order
@@ -2695,6 +2978,8 @@ export function createApiApp() {
     const list = Array.from(byKey.values())
       .map(buildFinishedAuditMatch)
       .sort((a, b) => new Date(b.kickoffTime).getTime() - new Date(a.kickoffTime).getTime());
+
+    await enrichMissingLogosFromSecondarySource(list, 20);
 
     cachedAuditMatches = list;
     lastAuditFetchMs = now;

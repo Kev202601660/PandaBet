@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import type { SportId } from '../types/quant.ts';
 
 interface TeamCrestProps {
@@ -183,6 +183,10 @@ export const TeamCrest: React.FC<TeamCrestProps> = ({
 
   const resolvedLogoUrl =
     logoUrl || OFFICIAL_TEAM_LOGOS[teamName.trim().toLowerCase()];
+
+  useEffect(() => {
+    setImgError(false);
+  }, [resolvedLogoUrl]);
 
   if (resolvedLogoUrl && !imgError) {
     return (
