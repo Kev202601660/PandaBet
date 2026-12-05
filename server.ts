@@ -2609,16 +2609,25 @@ async function fetchFromEspnLiveApi(): Promise<EspnFetchResult> {
 let cachedMatches: LiveMatch[] = [];
 let cachedFinishedMatches: FinishedMatchRecord[] = [];
 let lastUpstreamFetch = 0;
+let liveMarketsInFlight: Promise<LiveMatch[]> | null = null;
 let activeFeedSource: 'the-odds-api' | 'espn-live' | 'market-feed' = 'market-feed';
 const sseClients = new Set<Response>();
 
 async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
   const now = Date.now();
-  if (!forceRefresh && lastUpstreamFetch > 0 && cachedMatches.length > 0 && now - lastUpstreamFetch < 60_000) {
+  const hasLiveMatches = cachedMatches.some((m) => m.status === 'live');
+  const cacheTtlMs = hasLiveMatches ? 25_000 : 60_000;
+  if (!forceRefresh && lastUpstreamFetch > 0 && cachedMatches.length > 0 && now - lastUpstreamFetch < cacheTtlMs) {
     return cachedMatches;
   }
 
-  const oddsApiKey = process.env.ODDS_API_KEY?.trim();
+  if (liveMarketsInFlight) {
+    return liveMarketsInFlight;
+  }
+
+  liveMarketsInFlight = (async () => {
+    try {
+      const oddsApiKey = process.env.ODDS_API_KEY?.trim();
 
   const [espnResult, oddsApiMatches] = await Promise.all([
     fetchFromEspnLiveApi(),
@@ -2726,58 +2735,26 @@ async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
   });
 
   cachedMatches = merged;
-  lastUpstreamFetch = now;
-  return cachedMatches;
-}
-
-function applyMarketTick(): LiveMatch[] {
-  if (cachedMatches.length === 0) return [];
-  const count = Math.min(3, cachedMatches.length);
-  const pickedIndices = new Set<number>();
-  while (pickedIndices.size < count) {
-    pickedIndices.add(Math.floor(Math.random() * cachedMatches.length));
-  }
-
-  const nowIso = new Date().toISOString();
-  const updatedMatches: LiveMatch[] = [];
-
-  for (const idx of pickedIndices) {
-    const match = cachedMatches[idx];
-    const updatedLines = match.lines.map((line) => {
-      const delta = (Math.random() - 0.48) * 0.09;
-      const newOver = clamp(round2(line.overOdds + delta), 1.2, 4.9);
-      const newUnder = clamp(round2(line.underOdds - delta * 0.92), 1.2, 4.9);
-      return {
-        ...line,
-        prevOverOdds: line.overOdds,
-        prevUnderOdds: line.underOdds,
-        overOdds: newOver,
-        underOdds: newUnder,
-      };
-    });
-
-    const nextMatch: LiveMatch = {
-      ...match,
-      lines: updatedLines,
-      updatedAt: nowIso,
-    };
-    cachedMatches[idx] = nextMatch;
-    updatedMatches.push(nextMatch);
-  }
+  lastUpstreamFetch = Date.now();
 
   if (sseClients.size > 0) {
     const payload = JSON.stringify({
       type: 'market-tick',
-      updatedAt: nowIso,
+      updatedAt: new Date(lastUpstreamFetch).toISOString(),
       matches: cachedMatches,
-      changedIds: updatedMatches.map((m) => m.id),
     });
     for (const client of sseClients) {
       client.write(`data: ${payload}\n\n`);
     }
   }
 
-  return updatedMatches;
+  return cachedMatches;
+    } finally {
+      liveMarketsInFlight = null;
+    }
+  })();
+
+  return liveMarketsInFlight;
 }
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -2819,7 +2796,7 @@ export function createApiApp() {
         matches: filtered,
         feedSource: activeFeedSource,
         hasOddsApiKey: Boolean(process.env.ODDS_API_KEY?.trim()),
-        updatedAt: new Date().toISOString(),
+        updatedAt: new Date(lastUpstreamFetch || Date.now()).toISOString(),
       });
     } catch {
       res.status(500).json({ error: 'Error al consultar mercados en vivo.' });
@@ -2829,12 +2806,11 @@ export function createApiApp() {
   app.post('/api/markets/refresh', async (_req: Request, res: Response) => {
     try {
       await loadLiveMarkets(true);
-      applyMarketTick();
       res.json({
         matches: cachedMatches,
         feedSource: activeFeedSource,
         hasOddsApiKey: Boolean(process.env.ODDS_API_KEY?.trim()),
-        updatedAt: new Date().toISOString(),
+        updatedAt: new Date(lastUpstreamFetch || Date.now()).toISOString(),
       });
     } catch {
       res.status(500).json({ error: 'No se pudo actualizar la fuente de mercados.' });
@@ -3618,9 +3594,6 @@ async function startServer() {
 
   // Enrich with live ESPN / Odds API in background on long-running server
   void loadLiveMarkets(true).catch(() => {});
-  setInterval(() => {
-    applyMarketTick();
-  }, 12_000);
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

@@ -440,10 +440,17 @@ export default function App() {
     [alertSettings.soundEnabled]
   );
 
-  // Fetch initial markets from server API
-  const fetchMarkets = useCallback(async (forceRefresh = false) => {
-    setLoadingMarkets(true);
-    setMarketsError(null);
+  const isFetchingMarketsRef = useRef<boolean>(false);
+  const lastMarketSyncMsRef = useRef<number>(0);
+
+  // Fetch live markets from server API (silent mode avoids flashing loading skeletons during auto-refresh)
+  const fetchMarkets = useCallback(async (forceRefresh = false, silent = false) => {
+    if (isFetchingMarketsRef.current && !forceRefresh) return;
+    isFetchingMarketsRef.current = true;
+    if (!silent) {
+      setLoadingMarkets(true);
+      setMarketsError(null);
+    }
     try {
       const endpoint = forceRefresh ? '/api/markets/refresh' : '/api/markets?sport=all';
       const res = await fetch(endpoint, { method: forceRefresh ? 'POST' : 'GET' });
@@ -452,48 +459,56 @@ export default function App() {
       setMatches(Array.isArray(data.matches) ? data.matches : []);
       if (data.feedSource) setFeedSource(data.feedSource);
       setLastUpdated(data.updatedAt ?? new Date().toISOString());
+      setStreamConnected(true);
+      setMarketsError(null);
+      lastMarketSyncMsRef.current = Date.now();
     } catch {
-      setMarketsError('No se pudo conectar con la API de mercados en vivo.');
+      setStreamConnected(false);
+      if (!silent) {
+        setMarketsError('No se pudo conectar con la API de mercados en vivo.');
+      }
     } finally {
-      setLoadingMarkets(false);
+      isFetchingMarketsRef.current = false;
+      if (!silent) {
+        setLoadingMarkets(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    fetchMarkets(false);
+    void fetchMarkets(false, false);
   }, [fetchMarkets]);
 
-  // Connect to live Server-Sent Events stream for real-time odds movements
+  const hasLiveMatches = useMemo(() => matches.some((m) => m.status === 'live'), [matches]);
+
+  // Automatic silent background refresh for live scores, match clocks, and status transitions
+  // Works reliably on both long-running Express and Vercel serverless, pausing when tab is hidden
   useEffect(() => {
-    const es = new EventSource('/api/stream');
+    const isLiveFocused = activeTab === 'live' || (activeTab === 'opportunities' && hasLiveMatches);
+    const intervalMs = isLiveFocused ? 30_000 : 60_000;
 
-    es.onopen = () => {
-      setStreamConnected(true);
-    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchMarkets(false, true);
+      }
+    }, intervalMs);
 
-    es.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'connected') {
-          setStreamConnected(true);
-          if (msg.feedSource) setFeedSource(msg.feedSource);
-        } else if (msg.type === 'market-tick' && Array.isArray(msg.matches)) {
-          setMatches(msg.matches);
-          setLastUpdated(msg.updatedAt ?? new Date().toISOString());
-        }
-      } catch {
-        // Ignore malformed tick
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastMarketSyncMsRef.current >= intervalMs
+      ) {
+        void fetchMarkets(false, true);
       }
     };
 
-    es.onerror = () => {
-      setStreamConnected(false);
-    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      es.close();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
+  }, [activeTab, hasLiveMatches, fetchMarkets]);
 
   // Monitor live evaluated picks for new +EV opportunities crossing alert thresholds
   useEffect(() => {
