@@ -1074,7 +1074,16 @@ export const ResultsAuditView: React.FC<ResultsAuditViewProps> = ({
                             {activeEval.marketLabel}
                           </p>
                           <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                            {match.marketLine.bookmaker} · Consenso {activeEval.consensusCount}/4
+                            {match.marketLine.bookmaker} · Consenso{' '}
+                            <span
+                              className={
+                                activeEval.consensusCount === 4
+                                  ? 'font-semibold text-emerald-600 dark:text-[#ABF43F]'
+                                  : undefined
+                              }
+                            >
+                              {activeEval.consensusCount}/4
+                            </span>
                           </p>
                         </td>
 

@@ -616,7 +616,13 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                           ) : (
                             <>
                               {activePick.marketLine.bookmaker} · {tierLabel} · Consenso{' '}
-                              <span className="font-mono tabular-nums">
+                              <span
+                                className={`font-mono tabular-nums ${
+                                  activePick.consensusCount === 4
+                                    ? 'font-semibold text-emerald-600 dark:text-[#ABF43F]'
+                                    : ''
+                                }`}
+                              >
                                 {activePick.consensusCount}/4
                               </span>
                             </>

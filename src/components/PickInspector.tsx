@@ -513,7 +513,15 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
             <div className="glass-card rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
               <p className="text-xs text-slate-500 dark:text-slate-400">Consenso</p>
               <p className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900 dark:text-slate-50">
-                {evaluated.consensusCount}/4{' '}
+                <span
+                  className={
+                    evaluated.consensusCount === 4
+                      ? 'text-emerald-600 dark:text-[#ABF43F]'
+                      : undefined
+                  }
+                >
+                  {evaluated.consensusCount}/4
+                </span>{' '}
                 <span className="text-xs font-normal text-slate-500 dark:text-slate-400">+EV</span>
               </p>
             </div>
@@ -573,147 +581,178 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                   soccerMarketTab === '1x2' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'
                 }`}
               >
-                {(soccerMarketTab === '1x2'
-                  ? soccerMarkets.oneXTwo
-                  : soccerMarketTab === 'btts'
-                    ? soccerMarkets.btts
-                    : soccerMarkets.asianHandicap.options
-                ).map((opt) => {
-                  const inParlay = parlayLegIds.has(opt.optionId);
-                  const isPlaced = placedDerivedId === opt.optionId;
-                  return (
-                    <div
-                      key={opt.optionId}
-                      className={`rounded-lg border bg-white/55 dark:bg-white/[0.03] p-3 flex flex-col justify-between gap-2.5 ${
-                        opt.liveOutcome === 'won'
-                          ? 'border-emerald-500/45 dark:border-[#ABF43F]/45'
-                          : opt.liveOutcome === 'lost'
-                            ? 'border-[#FF3B4B]/45'
-                            : 'border-slate-900/[0.08] dark:border-white/[0.08]'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {opt.shortLabel}
-                          </span>
-                          {opt.liveOutcome === 'won' ? (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-700 dark:bg-[#ABF43F]/20 dark:text-[#ABF43F]">
-                              <Check className="h-2.5 w-2.5" />
-                              Ganado
+                {(() => {
+                  const activeOptions =
+                    soccerMarketTab === '1x2'
+                      ? soccerMarkets.oneXTwo
+                      : soccerMarketTab === 'btts'
+                        ? soccerMarkets.btts
+                        : soccerMarkets.asianHandicap.options;
+                  const topProb = Math.max(...activeOptions.map((o) => o.modelProb));
+
+                  return activeOptions.map((opt) => {
+                    const inParlay = parlayLegIds.has(opt.optionId);
+                    const isPlaced = placedDerivedId === opt.optionId;
+                    const isActionablePick = !opt.liveOutcome && opt.ev >= 0.02 && opt.modelProb >= 0.35;
+                    const isLongshotValue = !opt.liveOutcome && opt.ev > 0 && opt.modelProb < 0.35;
+                    const isClearFavorite =
+                      soccerMarketTab === '1x2' && opt.modelProb === topProb && opt.modelProb >= 0.48;
+
+                    return (
+                      <div
+                        key={opt.optionId}
+                        className={`rounded-lg border bg-white/55 dark:bg-white/[0.03] p-3 flex flex-col justify-between gap-2.5 ${
+                          opt.liveOutcome === 'won'
+                            ? 'border-emerald-500/45 dark:border-[#ABF43F]/45'
+                            : opt.liveOutcome === 'lost'
+                              ? 'border-[#FF3B4B]/45'
+                              : isActionablePick
+                                ? 'border-emerald-500/40 dark:border-[#ABF43F]/40'
+                                : 'border-slate-900/[0.08] dark:border-white/[0.08]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {opt.shortLabel}
                             </span>
-                          ) : opt.liveOutcome === 'lost' ? (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[#FF3B4B]/15 text-[#FF3B4B]">
-                              <X className="h-2.5 w-2.5" />
-                              Perdido
+                            {opt.liveOutcome === 'won' ? (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-700 dark:bg-[#ABF43F]/20 dark:text-[#ABF43F]">
+                                <Check className="h-2.5 w-2.5" />
+                                Ganado
+                              </span>
+                            ) : opt.liveOutcome === 'lost' ? (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-[#FF3B4B]/15 text-[#FF3B4B]">
+                                <X className="h-2.5 w-2.5" />
+                                Perdido
+                              </span>
+                            ) : (
+                              <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-50">
+                                {opt.odds.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            <span>Mod {(opt.modelProb * 100).toFixed(1)}%</span>
+                            <span>Justa {opt.fairOdds.toFixed(2)}</span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                            <span className="text-slate-500 dark:text-slate-400">EV</span>
+                            <span
+                              className={`font-semibold ${
+                                isActionablePick
+                                  ? 'text-emerald-700 dark:text-[#ABF43F]'
+                                  : isLongshotValue
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : opt.ev > 0
+                                      ? 'text-slate-800 dark:text-[#3FF4E5]'
+                                      : 'text-[#FF3B4B]'
+                              }`}
+                            >
+                              {opt.ev >= 0 ? '+' : ''}
+                              {(opt.ev * 100).toFixed(2)}%
                             </span>
-                          ) : (
-                            <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-50">
-                              {opt.odds.toFixed(2)}
-                            </span>
+                          </div>
+                          {(isActionablePick || isLongshotValue || isClearFavorite) && (
+                            <p
+                              className={`mt-1 text-[10px] font-medium ${
+                                isActionablePick
+                                  ? 'text-emerald-700 dark:text-[#ABF43F]'
+                                  : isLongshotValue
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {isActionablePick
+                                ? 'Pick recomendado (+EV)'
+                                : isLongshotValue
+                                  ? 'Solo cuota alta · Baja prob.'
+                                  : 'Favorito del modelo'}
+                            </p>
                           )}
                         </div>
-                        <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          <span>Mod {(opt.modelProb * 100).toFixed(1)}%</span>
-                          <span>Justa {opt.fairOdds.toFixed(2)}</span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
-                          <span className="text-slate-500 dark:text-slate-400">EV</span>
-                          <span
-                            className={`font-semibold ${
-                              opt.ev >= 0.02
-                                ? 'text-slate-900 dark:text-[#ABF43F]'
-                                : opt.ev > 0
-                                  ? 'text-slate-800 dark:text-[#3FF4E5]'
-                                  : 'text-[#FF3B4B]'
-                            }`}
-                          >
-                            {opt.ev >= 0 ? '+' : ''}
-                            {(opt.ev * 100).toFixed(2)}%
-                          </span>
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5 pt-1 border-t border-slate-900/[0.06] dark:border-white/[0.06]">
-                        {opt.liveOutcome ? (
-                          <div
-                            className={`w-full py-1.5 text-center text-[11px] font-semibold rounded-md ${
-                              opt.liveOutcome === 'won'
-                                ? 'bg-emerald-500/12 text-emerald-700 dark:bg-[#ABF43F]/15 dark:text-[#ABF43F]'
-                                : 'bg-[#FF3B4B]/12 text-[#FF3B4B]'
-                            }`}
-                          >
-                            {opt.liveOutcome === 'won'
-                              ? 'Condición cumplida en vivo'
-                              : 'Condición perdida en vivo'}
-                          </div>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onToggleParlayLeg({
-                                  id: opt.optionId,
-                                  matchId: adjustedMatch.id,
-                                  sport: adjustedMatch.sport,
-                                  league: adjustedMatch.league,
-                                  matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
-                                  homeTeam: adjustedMatch.homeTeam,
-                                  awayTeam: adjustedMatch.awayTeam,
-                                  homeLogo: adjustedMatch.homeLogo,
-                                  awayLogo: adjustedMatch.awayLogo,
-                                  marketType: opt.marketType,
-                                  selectionKey: opt.selectionKey,
-                                  marketLabel: opt.label,
-                                  line: opt.line,
-                                  bookmaker: opt.bookmaker,
-                                  odds: opt.odds,
-                                  modelProb: opt.modelProb,
-                                  pushProb: opt.pushProb,
-                                  ev: opt.ev,
-                                  modelType: selectedModel,
-                                  homeLambda: adjustedMatch.homeLambda,
-                                  awayLambda: adjustedMatch.awayLambda,
-                                  homeElo: adjustedMatch.homeElo,
-                                  awayElo: adjustedMatch.awayElo,
-                                  bivariateCov: adjustedMatch.bivariateCov,
-                                  rho: adjustedMatch.rho,
-                                  alpha: adjustedMatch.alpha,
-                                  mlFeatures: adjustedMatch.mlFeatures,
-                                })
-                              }
-                              className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
-                                inParlay
-                                  ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
-                                  : 'border-slate-900/[0.1] dark:border-white/[0.1] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]'
+                        <div className="flex items-center gap-1.5 pt-1 border-t border-slate-900/[0.06] dark:border-white/[0.06]">
+                          {opt.liveOutcome ? (
+                            <div
+                              className={`w-full py-1.5 text-center text-[11px] font-semibold rounded-md ${
+                                opt.liveOutcome === 'won'
+                                  ? 'bg-emerald-500/12 text-emerald-700 dark:bg-[#ABF43F]/15 dark:text-[#ABF43F]'
+                                  : 'bg-[#FF3B4B]/12 text-[#FF3B4B]'
                               }`}
                             >
-                              <Layers className="h-3 w-3" />
-                              <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onPlaceDerivedBet(adjustedMatch, opt, selectedModel);
-                                setPlacedDerivedId(opt.optionId);
-                                setTimeout(() => {
-                                  setPlacedDerivedId((prev) => (prev === opt.optionId ? null : prev));
-                                }, 1800);
-                              }}
-                              className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
-                                isPlaced || opt.ev > 0
-                                  ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
-                                  : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100 hover:opacity-90'
-                              }`}
-                            >
-                              {isPlaced ? 'OK' : 'Apostar'}
-                            </button>
-                          </>
-                        )}
+                              {opt.liveOutcome === 'won'
+                                ? 'Condición cumplida en vivo'
+                                : 'Condición perdida en vivo'}
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onToggleParlayLeg({
+                                    id: opt.optionId,
+                                    matchId: adjustedMatch.id,
+                                    sport: adjustedMatch.sport,
+                                    league: adjustedMatch.league,
+                                    matchLabel: `${adjustedMatch.homeTeam} vs ${adjustedMatch.awayTeam}`,
+                                    homeTeam: adjustedMatch.homeTeam,
+                                    awayTeam: adjustedMatch.awayTeam,
+                                    homeLogo: adjustedMatch.homeLogo,
+                                    awayLogo: adjustedMatch.awayLogo,
+                                    marketType: opt.marketType,
+                                    selectionKey: opt.selectionKey,
+                                    marketLabel: opt.label,
+                                    line: opt.line,
+                                    bookmaker: opt.bookmaker,
+                                    odds: opt.odds,
+                                    modelProb: opt.modelProb,
+                                    pushProb: opt.pushProb,
+                                    ev: opt.ev,
+                                    modelType: selectedModel,
+                                    homeLambda: adjustedMatch.homeLambda,
+                                    awayLambda: adjustedMatch.awayLambda,
+                                    homeElo: adjustedMatch.homeElo,
+                                    awayElo: adjustedMatch.awayElo,
+                                    bivariateCov: adjustedMatch.bivariateCov,
+                                    rho: adjustedMatch.rho,
+                                    alpha: adjustedMatch.alpha,
+                                    mlFeatures: adjustedMatch.mlFeatures,
+                                  })
+                                }
+                                className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                                  inParlay
+                                    ? 'border-[#3FF4E5]/70 bg-[#3FF4E5]/20 text-slate-950 dark:text-[#3FF4E5]'
+                                    : 'border-slate-900/[0.1] dark:border-white/[0.1] text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07]'
+                                }`}
+                              >
+                                <Layers className="h-3 w-3" />
+                                <span>{inParlay ? 'En parlay' : '+ Parlay'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onPlaceDerivedBet(adjustedMatch, opt, selectedModel);
+                                  setPlacedDerivedId(opt.optionId);
+                                  setTimeout(() => {
+                                    setPlacedDerivedId((prev) => (prev === opt.optionId ? null : prev));
+                                  }, 1800);
+                                }}
+                                className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                                  isPlaced || isActionablePick
+                                    ? 'bg-[#ABF43F] hover:bg-[#bdf762] text-[#090909]'
+                                    : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100 hover:opacity-90'
+                                }`}
+                              >
+                                {isPlaced ? 'OK' : 'Apostar'}
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             </div>
           )}
