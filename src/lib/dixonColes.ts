@@ -1312,3 +1312,80 @@ export function computeSoccerDerivedMarkets(
 
   return { oneXTwo, btts, asianHandicap };
 }
+
+export interface SoccerAltTotalLine {
+  line: number;
+  overProb: number;
+  underProb: number;
+  fairOverOdds: number;
+  fairUnderOdds: number;
+  isOfficialLine: boolean;
+  bookmaker?: string;
+  realOverOdds?: number;
+  realUnderOdds?: number;
+  liveOverOutcome?: 'won' | 'lost';
+  liveUnderOutcome?: 'won' | 'lost';
+}
+
+/**
+ * Computes exact Over/Under probabilities and fair odds across standard soccer
+ * totals lines (0.5, 1.5, 2.5, 3.5, 4.5) from the active bivariate goal matrix.
+ */
+export function computeSoccerAlternativeTotals(
+  match: LiveMatch,
+  modelType: ModelType,
+  targetLines: number[] = [0.5, 1.5, 2.5, 3.5, 4.5]
+): SoccerAltTotalLine[] {
+  const grid = computeFullDiscreteGrid(
+    match.homeLambda,
+    match.awayLambda,
+    match.rho,
+    match.alpha,
+    match.bivariateCov,
+    match.homeElo,
+    match.awayElo,
+    match.mlFeatures,
+    modelType,
+    'soccer'
+  );
+
+  // Build total-goals marginal distribution P(H + A = k)
+  const totalDist: number[] = [];
+  for (let h = 0; h < grid.length; h++) {
+    for (let a = 0; a < grid[h].length; a++) {
+      const k = h + a;
+      totalDist[k] = (totalDist[k] ?? 0) + grid[h][a];
+    }
+  }
+
+  return targetLines.map((line) => {
+    let overProb = 0;
+    let underProb = 0;
+    for (let k = 0; k < totalDist.length; k++) {
+      const p = totalDist[k] ?? 0;
+      if (k > line) overProb += p;
+      else if (k < line) underProb += p;
+    }
+    const norm = overProb + underProb;
+    if (norm > 0) {
+      overProb /= norm;
+      underProb /= norm;
+    }
+
+    const official = match.lines.find((l) => Math.abs(l.line - line) < 0.01);
+
+    return {
+      line,
+      overProb,
+      underProb,
+      fairOverOdds: overProb > 0.005 ? 1 / overProb : 99,
+      fairUnderOdds: underProb > 0.005 ? 1 / underProb : 99,
+      isOfficialLine: Boolean(official),
+      bookmaker: official?.bookmaker,
+      realOverOdds: official?.overOdds,
+      realUnderOdds: official?.underOdds,
+      liveOverOutcome: getLiveTotalsOutcome(match, 'over', line),
+      liveUnderOutcome: getLiveTotalsOutcome(match, 'under', line),
+    };
+  });
+}

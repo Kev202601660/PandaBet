@@ -48,8 +48,8 @@ const SPORT_FILTERS: Array<{ id: SportId | 'all'; label: string }> = [
 ];
 
 const MODEL_ORDER: ModelType[] = [
-  'bivariate-poisson-xg-elo',
   'ensemble',
+  'bivariate-poisson-xg-elo',
   'dixon-coles',
   'negative-binomial',
   'ml-gbdt',
@@ -78,12 +78,13 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
   const [dayFilter, setDayFilter] = useState<DayFilter>(liveOnlyView ? 'live' : 'all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [onlyPositiveEv, setOnlyPositiveEv] = useState<boolean>(false);
-  const [minConsensus, setMinConsensus] = useState<number>(0);
+  const [minConsensus, setMinConsensus] = useState<number>(liveOnlyView ? 0 : 3);
   const [selectedPickByMatch, setSelectedPickByMatch] = useState<Record<string, string>>({});
   const [recentBetPickId, setRecentBetPickId] = useState<string | null>(null);
 
   useEffect(() => {
     setDayFilter(liveOnlyView ? 'live' : 'all');
+    setMinConsensus(liveOnlyView ? 0 : 3);
   }, [liveOnlyView]);
 
   // Strictly restrict all displayed picks to Today and Tomorrow matches in the active timezone
@@ -145,9 +146,15 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
       }
     }
 
+    const scoreCandidate = (p: EvaluatedPick): number => {
+      const activeBonus = p.liveOutcome ? 0 : 1_000_000;
+      const posEvBonus = p.ev > 0 ? 100_000 + p.consensusCount * 10_000 : 0;
+      return activeBonus + posEvBonus + p.ev * 1000;
+    };
+
     const groups: MatchGroup[] = [];
     for (const [, matchPicks] of byMatch.entries()) {
-      const sorted = [...matchPicks].sort((a, b) => b.ev - a.ev);
+      const sorted = [...matchPicks].sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
       groups.push({
         match: sorted[0].match,
         picks: sorted,
@@ -159,7 +166,7 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
       const timeDiff =
         new Date(a.match.kickoffTime).getTime() - new Date(b.match.kickoffTime).getTime();
       if (timeDiff !== 0) return timeDiff;
-      return b.bestPick.ev - a.bestPick.ev;
+      return scoreCandidate(b.bestPick) - scoreCandidate(a.bestPick);
     });
     return groups;
   }, [filteredPicks]);
@@ -312,18 +319,43 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
             Solo +EV
           </button>
 
-          <button
-            type="button"
-            onClick={() => setMinConsensus((prev) => (prev === 3 ? 0 : 3))}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              minConsensus >= 3
-                ? 'bg-slate-900 border-slate-900 text-white dark:bg-[#3FF4E5] dark:border-[#3FF4E5] dark:text-[#090909]'
-                : 'border-slate-900/[0.08] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] backdrop-blur-md text-slate-700 dark:text-slate-300 hover:bg-white/85 dark:hover:bg-white/[0.08]'
-            }`}
+          <div
+            role="group"
+            aria-label="Filtrar por consenso de modelos"
+            className="inline-flex items-center p-0.5 rounded-lg border border-slate-900/[0.08] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] backdrop-blur-md shrink-0"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Consenso ≥ 3/4</span>
-          </button>
+            <span className="inline-flex items-center gap-1 pl-2 pr-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <SlidersHorizontal className="h-3 w-3" />
+              <span>Consenso</span>
+            </span>
+            {(
+              [
+                { value: 0, label: 'Todos' },
+                { value: 3, label: '≥ 3/4' },
+                { value: 4, label: '4/4' },
+              ] as const
+            ).map((opt) => {
+              const active = minConsensus === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setMinConsensus(opt.value)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    active
+                      ? opt.value === 4
+                        ? 'bg-emerald-600 text-white dark:bg-[#ABF43F] dark:text-[#090909]'
+                        : opt.value === 3
+                          ? 'bg-slate-900 text-white dark:bg-[#3FF4E5] dark:text-[#090909]'
+                          : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 

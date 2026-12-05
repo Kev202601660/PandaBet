@@ -903,18 +903,43 @@ export const ResultsAuditView: React.FC<ResultsAuditViewProps> = ({
               Solo +EV
             </button>
 
-            <button
-              type="button"
-              onClick={() => setMinConsensus((prev) => (prev === 3 ? 0 : 3))}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                minConsensus >= 3
-                  ? 'bg-slate-900 border-slate-900 text-white dark:bg-[#3FF4E5] dark:border-[#3FF4E5] dark:text-[#090909]'
-                  : 'border-slate-900/[0.08] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:bg-white/85 dark:hover:bg-white/[0.08]'
-              }`}
+            <div
+              role="group"
+              aria-label="Filtrar resultados por consenso"
+              className="inline-flex items-center p-0.5 rounded-lg border border-slate-900/[0.08] dark:border-white/[0.08] bg-white/65 dark:bg-white/[0.04]"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Consenso ≥ 3/4</span>
-            </button>
+              <span className="inline-flex items-center gap-1 pl-2 pr-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>Consenso</span>
+              </span>
+              {(
+                [
+                  { value: 0, label: 'Todos' },
+                  { value: 3, label: '≥ 3/4' },
+                  { value: 4, label: '4/4' },
+                ] as const
+              ).map((opt) => {
+                const active = minConsensus === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setMinConsensus(opt.value)}
+                    className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      active
+                        ? opt.value === 4
+                          ? 'bg-emerald-600 text-white dark:bg-[#ABF43F] dark:text-[#090909]'
+                          : opt.value === 3
+                            ? 'bg-slate-900 text-white dark:bg-[#3FF4E5] dark:text-[#090909]'
+                            : 'bg-slate-900 text-white dark:bg-white/15 dark:text-slate-100'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
 
             <button
               type="button"

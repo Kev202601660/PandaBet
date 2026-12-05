@@ -219,8 +219,8 @@ export default function App() {
 
   const currencySymbol = bankrollConfig.currency === 'USD' ? '$' : '€';
 
-  // Live Market Feed & Model Selection (defaults to primary Bivariate Poisson + xG + Elo)
-  const [activeModel, setActiveModel] = useState<ModelType>('bivariate-poisson-xg-elo');
+  // Live Market Feed & Model Selection (defaults to Ensemble for multi-model stability)
+  const [activeModel, setActiveModel] = useState<ModelType>('ensemble');
   const [matches, setMatches] = useState<LiveMatch[]>([]);
   const [loadingMarkets, setLoadingMarkets] = useState<boolean>(true);
   const [marketsError, setMarketsError] = useState<string | null>(null);

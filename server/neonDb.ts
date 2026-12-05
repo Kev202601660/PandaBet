@@ -117,7 +117,7 @@ export async function ensureNeonSchema(): Promise<NeonQueryFunction<false, false
         CREATE TABLE IF NOT EXISTS pandabet_settings (
           workspace_key TEXT PRIMARY KEY,
           theme TEXT NOT NULL DEFAULT 'dark',
-          active_model TEXT NOT NULL DEFAULT 'bivariate-poisson-xg-elo',
+          active_model TEXT NOT NULL DEFAULT 'ensemble',
           bankroll_config JSONB NOT NULL,
           alert_settings JSONB NOT NULL,
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -376,7 +376,7 @@ function rowToBetRecord(row: BetRowDb): BetRecord {
     pnl: Number(row.pnl),
     modelUsed: (ALLOWED_MODELS.has(row.model_used as ModelType)
       ? row.model_used
-      : 'bivariate-poisson-xg-elo') as ModelType,
+      : 'ensemble') as ModelType,
   };
 }
 
@@ -444,7 +444,7 @@ export async function loadWorkspaceFromNeon(): Promise<NeonWorkspaceSnapshot> {
         theme: sRow.theme === 'light' ? 'light' : 'dark',
         activeModel: ALLOWED_MODELS.has(sRow.active_model as ModelType)
           ? (sRow.active_model as ModelType)
-          : 'bivariate-poisson-xg-elo',
+          : 'ensemble',
         bankrollConfig,
         alertSettings,
       };
