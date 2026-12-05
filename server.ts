@@ -9,6 +9,7 @@ import {
   bootstrapWorkspaceInNeon,
   deleteBetInNeon,
   isNeonConfigured,
+  loadCachedTeamLogosFromNeon,
   loadWorkspaceFromNeon,
   replaceParlayLegsInNeon,
   sanitizeAlertSettings,
@@ -18,6 +19,7 @@ import {
   saveSettingsInNeon,
   settleBetInNeon,
   upsertBetInNeon,
+  upsertTeamLogoInNeon,
 } from './server/neonDb.ts';
 import type {
   BetRecord,
@@ -332,10 +334,47 @@ interface TheSportsDbTeamRaw {
   strTeamBadge?: string | null;
 }
 
+interface WikiSearchPageRaw {
+  pageid?: number;
+  title?: string;
+  index?: number;
+  extract?: string;
+  thumbnail?: {
+    source?: string;
+    width?: number;
+    height?: number;
+  };
+}
+
 const secondaryLogoCache = new Map<string, { logo: string | null; fetchedAt: number }>();
 const SECONDARY_LOGO_HIT_TTL_MS = 24 * 60 * 60 * 1000;
 const SECONDARY_LOGO_MISS_TTL_MS = 6 * 60 * 60 * 1000;
-let secondaryLogoRateLimitedUntil = 0;
+let wikiRateLimitedUntil = 0;
+let theSportsDbRateLimitedUntil = 0;
+let neonLogosHydrated = false;
+let neonLogosHydratePromise: Promise<void> | null = null;
+
+async function ensureSecondaryLogosHydratedFromNeon(): Promise<void> {
+  if (neonLogosHydrated || !isNeonConfigured()) return;
+  if (!neonLogosHydratePromise) {
+    neonLogosHydratePromise = (async () => {
+      try {
+        const rows = await loadCachedTeamLogosFromNeon();
+        const now = Date.now();
+        for (const row of rows) {
+          secondaryLogoCache.set(row.cacheKey, { logo: row.logoUrl, fetchedAt: now });
+          registerEspnTeamMeta(row.sport, [row.teamName], { logo: row.logoUrl });
+        }
+        neonLogosHydrated = true;
+      } catch {
+        // Non-fatal if Neon is temporarily unreachable
+      } finally {
+        neonLogosHydratePromise = null;
+      }
+    })();
+  }
+  await neonLogosHydratePromise;
+}
 
 function mapSportToTheSportsDb(sport: SportId): string {
   switch (sport) {
@@ -350,12 +389,175 @@ function mapSportToTheSportsDb(sport: SportId): string {
   }
 }
 
+function getWikiSearchQueries(
+  sport: SportId,
+  teamName: string
+): Array<{ lang: 'en' | 'es'; suffix: string }> {
+  switch (sport) {
+    case 'soccer': {
+      const queries: Array<{ lang: 'en' | 'es'; suffix: string }> = [
+        { lang: 'en', suffix: 'football club' },
+      ];
+      // Only query es.wikipedia as a fallback for Spanish/Portuguese/Latin club names to halve API traffic
+      if (
+        /[áéíóúñÁÉÍÓÚÑ]|\b(real|atletico|deportivo|cd|cf|ud|sd|ce|sant|avila|jaen|zamora|coria|sestao|arosa|luanda|club)\b/i.test(
+          teamName
+        )
+      ) {
+        queries.push({ lang: 'es', suffix: 'club de fútbol' });
+      }
+      return queries;
+    }
+    case 'nba':
+      return [{ lang: 'en', suffix: 'basketball' }];
+    case 'nhl':
+      return [{ lang: 'en', suffix: 'ice hockey' }];
+    case 'football':
+      return [{ lang: 'en', suffix: 'football team' }];
+  }
+}
+
+function getWikiSportPattern(sport: SportId): RegExp {
+  switch (sport) {
+    case 'soccer':
+      return /(\b(football|soccer|f[uú]tbol|club|fc|cf|cd|sc|afc|league|liga|division|divisi[oó]n|cup|copa)\b|f\.c\.|c\.f\.|c\.d\.|s\.c\.|a\.f\.c\.)/i;
+    case 'nba':
+      return /\b(basketball|nba|baloncesto)\b/i;
+    case 'nhl':
+      return /\b(hockey|nhl)\b/i;
+    case 'football':
+      return /\b(american football|nfl|college football|ncaa|football team)\b/i;
+  }
+}
+
 function stripDiacritics(input: string): string {
   return input
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/['’`]/g, '')
     .trim();
+}
+
+function scoreWikipediaLogoCandidate(
+  teamName: string,
+  sport: SportId,
+  page: WikiSearchPageRaw
+): number {
+  const src = page.thumbnail?.source ?? '';
+  const title = (page.title ?? '').trim();
+  const extract = (page.extract ?? '').trim();
+  if (!src || !src.startsWith('http') || !title) return -1;
+
+  // Club crests on Wikipedia are PNG/SVG thumbnails; check filename only (never the wikimedia.org domain)
+  const filePath = src.split('?')[0];
+  const fileName = filePath.slice(filePath.lastIndexOf('/') + 1);
+  if (/\.jpe?g$/i.test(fileName)) return -1;
+  if (
+    /flag_of|location_map|stadium|estadio|arena|kit_|jersey|blank_svg|coat_of_arms_of_|map_of_|portrait|aerial|view_of|question_book|commons-logo|wikipedia-logo/i.test(
+      fileName
+    )
+  ) {
+    return -1;
+  }
+
+  const combinedText = `${title} ${extract}`;
+  if (!getWikiSportPattern(sport).test(combinedText)) return -1;
+
+  const targetBare = stripDiacritics(teamName).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const targetNorm = normalizeTeamKey(teamName);
+  const titleBare = stripDiacritics(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const titleNorm = normalizeTeamKey(title);
+
+  let nameScore = 0;
+  if (titleBare === targetBare || (targetNorm && titleNorm === targetNorm)) {
+    nameScore = 90;
+  } else if (
+    targetNorm.length >= 4 &&
+    titleNorm.length >= 4 &&
+    (titleNorm.includes(targetNorm) || targetNorm.includes(titleNorm))
+  ) {
+    nameScore = 80;
+  } else {
+    const targetTokens = new Set(targetNorm.split(' ').filter((w) => w.length >= 3));
+    const titleTokens = titleNorm.split(' ').filter((w) => w.length >= 3);
+    let overlap = 0;
+    for (const tok of titleTokens) {
+      if (targetTokens.has(tok)) overlap += 1;
+    }
+    const minLen = Math.min(targetTokens.size, titleTokens.length);
+    if (overlap >= 1 && minLen > 0 && overlap / minLen >= 0.5) {
+      nameScore = 65 + Math.round((overlap / Math.max(targetTokens.size, titleTokens.length)) * 20);
+    }
+  }
+
+  if (nameScore < 65) return -1;
+
+  let bonus = 0;
+  if (/(logo|crest|badge|escudo|emblem|\.svg)/i.test(src)) bonus += 12;
+  if (page.index === 1) bonus += 4;
+  return nameScore + bonus;
+}
+
+async function fetchWikipediaTeamLogo(
+  teamName: string,
+  sport: SportId
+): Promise<string | undefined> {
+  if (Date.now() < wikiRateLimitedUntil) return undefined;
+  const specs = getWikiSearchQueries(sport, teamName);
+
+  for (const spec of specs) {
+    if (Date.now() < wikiRateLimitedUntil) break;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const searchTerm = `${teamName} ${spec.suffix}`;
+      const url =
+        `https://${spec.lang}.wikipedia.org/w/api.php` +
+        `?action=query&generator=search&gsrsearch=${encodeURIComponent(searchTerm)}` +
+        `&gsrlimit=4&prop=pageimages|extracts&exintro=1&explaintext=1&exsentences=2&exlimit=max` +
+        `&piprop=thumbnail&pithumbsize=250&pilicense=any&format=json`;
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'PandaBet/2.0 (Sports Analytics; https://pandabet.app)',
+          Accept: 'application/json',
+        },
+      });
+      if (res.status === 429) {
+        const retrySec = Number.parseInt(res.headers.get('retry-after') ?? '45', 10);
+        const cooldownMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 45_000;
+        wikiRateLimitedUntil = Date.now() + Math.min(cooldownMs, 120_000);
+        break;
+      }
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        query?: { pages?: Record<string, WikiSearchPageRaw> };
+      };
+      const pages = Object.values(json?.query?.pages ?? {}).sort(
+        (a, b) => (a.index ?? 99) - (b.index ?? 99)
+      );
+
+      let bestLogo: string | undefined;
+      let bestScore = 0;
+      for (const page of pages) {
+        const score = scoreWikipediaLogoCandidate(teamName, sport, page);
+        if (score > bestScore && page.thumbnail?.source) {
+          bestScore = score;
+          bestLogo = page.thumbnail.source;
+        }
+      }
+
+      if (bestLogo && bestScore >= 65) {
+        return bestLogo;
+      }
+    } catch {
+      // Ignore transient Wikipedia network errors and fall through to next tier
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return undefined;
 }
 
 function buildTheSportsDbQueries(teamName: string): string[] {
@@ -445,36 +647,19 @@ function scoreTheSportsDbCandidate(
   return bestScore;
 }
 
-async function fetchSecondaryTeamLogo(
+async function fetchTheSportsDbTeamLogo(
   teamName: string,
   sport: SportId
-): Promise<{ logo?: string; didNetworkCall: boolean }> {
-  const primary = resolveRealLogo(teamName, undefined, sport);
-  if (primary) return { logo: primary, didNetworkCall: false };
-
-  const cacheKey = `${sport}:${stripDiacritics(teamName).toLowerCase()}`;
-  const now = Date.now();
-  const cached = secondaryLogoCache.get(cacheKey);
-  if (cached) {
-    const ttl = cached.logo ? SECONDARY_LOGO_HIT_TTL_MS : SECONDARY_LOGO_MISS_TTL_MS;
-    if (now - cached.fetchedAt < ttl) {
-      return { logo: cached.logo ?? undefined, didNetworkCall: false };
-    }
-  }
-
-  if (now < secondaryLogoRateLimitedUntil) {
-    return { logo: undefined, didNetworkCall: false };
-  }
+): Promise<string | undefined> {
+  if (Date.now() < theSportsDbRateLimitedUntil) return undefined;
 
   const apiKey = process.env.THESPORTSDB_API_KEY?.trim() || '123';
   const queries = buildTheSportsDbQueries(teamName);
-  let didNetworkCall = false;
 
   for (const query of queries) {
-    if (Date.now() < secondaryLogoRateLimitedUntil) break;
-    didNetworkCall = true;
+    if (Date.now() < theSportsDbRateLimitedUntil) break;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
       const url = `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(apiKey)}/searchteams.php?t=${encodeURIComponent(query)}`;
       const res = await fetch(url, {
@@ -485,14 +670,13 @@ async function fetchSecondaryTeamLogo(
         },
       });
       if (res.status === 429) {
-        secondaryLogoRateLimitedUntil = Date.now() + 60_000;
+        theSportsDbRateLimitedUntil = Date.now() + 90_000;
         break;
       }
       const contentType = res.headers.get('content-type') || '';
       if (!res.ok || !contentType.includes('application/json')) {
-        // TheSportsDB returns an HTML page when burst rate-limited
         if (contentType.includes('text/html')) {
-          secondaryLogoRateLimitedUntil = Date.now() + 60_000;
+          theSportsDbRateLimitedUntil = Date.now() + 90_000;
         }
         break;
       }
@@ -510,22 +694,58 @@ async function fetchSecondaryTeamLogo(
       }
 
       if (bestLogo && bestScore >= 60) {
-        secondaryLogoCache.set(cacheKey, { logo: bestLogo, fetchedAt: Date.now() });
-        registerEspnTeamMeta(sport, [teamName], { logo: bestLogo });
-        return { logo: bestLogo, didNetworkCall };
+        return bestLogo;
       }
     } catch {
-      // Ignore transient network errors on secondary source
+      // Ignore transient network errors
     } finally {
       clearTimeout(timer);
     }
   }
 
-  // Only cache a negative miss if we weren't aborted by a rate-limit cooldown
-  if (Date.now() >= secondaryLogoRateLimitedUntil) {
+  return undefined;
+}
+
+async function fetchSecondaryTeamLogo(
+  teamName: string,
+  sport: SportId
+): Promise<string | undefined> {
+  const primary = resolveRealLogo(teamName, undefined, sport);
+  if (primary) return primary;
+
+  const cacheKey = `${sport}:${stripDiacritics(teamName).toLowerCase()}`;
+  const now = Date.now();
+  const cached = secondaryLogoCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.logo ? SECONDARY_LOGO_HIT_TTL_MS : SECONDARY_LOGO_MISS_TTL_MS;
+    if (now - cached.fetchedAt < ttl) {
+      return cached.logo ?? undefined;
+    }
+  }
+
+  // Tier 2: Wikipedia MediaWiki API (fast, reliable, no Cloudflare 429 on shared IPs)
+  let source = 'wikipedia';
+  let resolved = await fetchWikipediaTeamLogo(teamName, sport);
+
+  // Tier 3: TheSportsDB fallback when Wikipedia has no matching crest
+  if (!resolved) {
+    source = 'thesportsdb';
+    resolved = await fetchTheSportsDbTeamLogo(teamName, sport);
+  }
+
+  if (resolved) {
+    secondaryLogoCache.set(cacheKey, { logo: resolved, fetchedAt: Date.now() });
+    registerEspnTeamMeta(sport, [teamName], { logo: resolved });
+    // Persist resolved secondary logo in Neon so restarts/cold starts resolve in 0ms
+    void upsertTeamLogoInNeon(cacheKey, sport, teamName, resolved, source).catch(() => {});
+    return resolved;
+  }
+
+  // Only cache negative miss when neither secondary source was cooling down from 429
+  if (Date.now() >= wikiRateLimitedUntil && Date.now() >= theSportsDbRateLimitedUntil) {
     secondaryLogoCache.set(cacheKey, { logo: null, fetchedAt: Date.now() });
   }
-  return { logo: undefined, didNetworkCall };
+  return undefined;
 }
 
 async function enrichMissingLogosFromSecondarySource<
@@ -536,7 +756,8 @@ async function enrichMissingLogosFromSecondarySource<
     homeLogo?: string;
     awayLogo?: string;
   },
->(items: T[], maxLookups = 20): Promise<void> {
+>(items: T[], maxLookups = 40): Promise<void> {
+  await ensureSecondaryLogosHydratedFromNeon();
   const missingByKey = new Map<string, { sport: SportId; teamName: string }>();
 
   for (const item of items) {
@@ -566,25 +787,15 @@ async function enrichMissingLogosFromSecondarySource<
 
   if (missingByKey.size === 0) return;
 
+  const entries = Array.from(missingByKey.entries()).slice(0, maxLookups);
   const resolvedMap = new Map<string, string>();
-  let lookupsDone = 0;
 
-  for (const [key, entry] of missingByKey.entries()) {
-    if (lookupsDone >= maxLookups) break;
-    if (Date.now() < secondaryLogoRateLimitedUntil) break;
-
-    const { logo, didNetworkCall } = await fetchSecondaryTeamLogo(entry.teamName, entry.sport);
+  await mapWithConcurrency(entries, 2, async ([key, entry]) => {
+    const logo = await fetchSecondaryTeamLogo(entry.teamName, entry.sport);
     if (logo) {
       resolvedMap.set(key, logo);
     }
-    if (didNetworkCall) {
-      lookupsDone += 1;
-      // Gentle spacing between uncached TheSportsDB calls to stay under free-tier burst limit
-      if (lookupsDone < maxLookups && Date.now() >= secondaryLogoRateLimitedUntil) {
-        await new Promise((r) => setTimeout(r, 180));
-      }
-    }
-  }
+  });
 
   if (resolvedMap.size === 0) return;
 
@@ -814,7 +1025,7 @@ function getSportLambdaBounds(sport: SportId, league?: string): { min: number; m
     const isCollege = typeof league === 'string' && /ncaa|college/i.test(league);
     return { min: isCollege ? 11 : 12, max: isCollege ? 48 : 42, eloFormSpan: 84 };
   }
-  return { min: 0.5, max: 3.2, eloFormSpan: 84 };
+  return { min: 0.42, max: 3.3, eloFormSpan: 84 };
 }
 
 async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<void> {
@@ -904,8 +1115,9 @@ async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<
       awaySummary !== undefined
     ) {
       const sampleFactor = Math.min(homeSummary.sampleSize, awaySummary.sampleSize, 5) / 5;
-      // Statistically disciplined 22% blend so recent 5-game form shifts totals & sides cleanly without overfitting
-      const blend = 0.22 * sampleFactor;
+      // Statistically disciplined recent-5 blend; slightly moderated in soccer when anchored to real 1X2 moneyline
+      const baseWeight = m.sport === 'soccer' && m.realMarketOdds?.moneyline ? 0.14 : 0.22;
+      const blend = baseWeight * sampleFactor;
 
       const recentHomeExp = (homeSummary.avgScored + awaySummary.avgConceded) / 2;
       const recentAwayExp = (awaySummary.avgScored + homeSummary.avgConceded) / 2;
@@ -974,6 +1186,16 @@ interface RealEspnOdds {
   underOdds?: number; // decimal odds
   spread?: number; // home spread (negative means home favored)
   bookmaker?: string;
+  moneyline?: {
+    home: number;
+    draw?: number;
+    away: number;
+  };
+  pointSpread?: {
+    homeLine: number;
+    homeOdds: number;
+    awayOdds: number;
+  };
 }
 
 interface EspnCompetitorRaw {
@@ -997,9 +1219,27 @@ interface EspnOddsRaw {
   overUnder?: number;
   spread?: number;
   provider?: { name?: string; displayName?: string };
+  homeTeamOdds?: { moneyLine?: number | string };
+  awayTeamOdds?: { moneyLine?: number | string };
+  drawOdds?: { moneyLine?: number | string };
   total?: {
     over?: { close?: { odds?: string }; open?: { odds?: string } };
     under?: { close?: { odds?: string }; open?: { odds?: string } };
+  };
+  moneyline?: {
+    home?: { close?: { odds?: string | number }; open?: { odds?: string | number } };
+    away?: { close?: { odds?: string | number }; open?: { odds?: string | number } };
+    draw?: { close?: { odds?: string | number }; open?: { odds?: string | number } };
+  };
+  pointSpread?: {
+    home?: {
+      close?: { line?: string | number; odds?: string | number };
+      open?: { line?: string | number; odds?: string | number };
+    };
+    away?: {
+      close?: { line?: string | number; odds?: string | number };
+      open?: { line?: string | number; odds?: string | number };
+    };
   };
 }
 
@@ -1152,13 +1392,64 @@ function extractRealEspnOdds(oddsList?: EspnOddsRaw[]): RealEspnOdds | undefined
     americanToDecimalOdds(o.total?.under?.close?.odds) ??
     americanToDecimalOdds(o.total?.under?.open?.odds);
   const overUnder = typeof o.overUnder === 'number' && o.overUnder > 0 ? o.overUnder : undefined;
-  const spread = typeof o.spread === 'number' && Number.isFinite(o.spread) ? o.spread : undefined;
+
+  const mlHome =
+    americanToDecimalOdds(o.moneyline?.home?.close?.odds) ??
+    americanToDecimalOdds(o.moneyline?.home?.open?.odds) ??
+    americanToDecimalOdds(o.homeTeamOdds?.moneyLine);
+  const mlAway =
+    americanToDecimalOdds(o.moneyline?.away?.close?.odds) ??
+    americanToDecimalOdds(o.moneyline?.away?.open?.odds) ??
+    americanToDecimalOdds(o.awayTeamOdds?.moneyLine);
+  const mlDraw =
+    americanToDecimalOdds(o.moneyline?.draw?.close?.odds) ??
+    americanToDecimalOdds(o.moneyline?.draw?.open?.odds) ??
+    americanToDecimalOdds(o.drawOdds?.moneyLine);
+  const moneyline =
+    mlHome && mlAway
+      ? {
+          home: clamp(round2(mlHome), 1.03, 40),
+          draw: mlDraw ? clamp(round2(mlDraw), 1.5, 25) : undefined,
+          away: clamp(round2(mlAway), 1.03, 40),
+        }
+      : undefined;
+
+  const rawSpreadLine =
+    o.pointSpread?.home?.close?.line ?? o.pointSpread?.home?.open?.line ?? o.spread;
+  const parsedSpreadLine =
+    rawSpreadLine !== undefined && rawSpreadLine !== null
+      ? Number.parseFloat(String(rawSpreadLine))
+      : Number.NaN;
+  const spread = Number.isFinite(parsedSpreadLine) ? parsedSpreadLine : undefined;
+
+  const spreadHomeOdds =
+    americanToDecimalOdds(o.pointSpread?.home?.close?.odds) ??
+    americanToDecimalOdds(o.pointSpread?.home?.open?.odds);
+  const spreadAwayOdds =
+    americanToDecimalOdds(o.pointSpread?.away?.close?.odds) ??
+    americanToDecimalOdds(o.pointSpread?.away?.open?.odds);
+  const pointSpread =
+    spread !== undefined && spreadHomeOdds && spreadAwayOdds
+      ? {
+          homeLine: spread,
+          homeOdds: clamp(round2(spreadHomeOdds), 1.08, 12),
+          awayOdds: clamp(round2(spreadAwayOdds), 1.08, 12),
+        }
+      : undefined;
+
   const bookmaker = o.provider?.displayName ?? o.provider?.name;
 
-  if (overUnder === undefined && overOdds === undefined && underOdds === undefined && spread === undefined) {
+  if (
+    overUnder === undefined &&
+    overOdds === undefined &&
+    underOdds === undefined &&
+    spread === undefined &&
+    !moneyline &&
+    !pointSpread
+  ) {
     return undefined;
   }
-  return { overUnder, overOdds, underOdds, spread, bookmaker };
+  return { overUnder, overOdds, underOdds, spread, bookmaker, moneyline, pointSpread };
 }
 
 function buildSyntheticMarketLine(
@@ -1282,9 +1573,39 @@ function deriveTeamParams(
     homeElo = computeRealElo(1740, 420, uEloH, homeSignals);
     awayElo = computeRealElo(1720, 420, uEloA, awaySignals);
 
-    // Home advantage + Elo strength split + subtle matchup tempo variation
-    const eloDelta = clamp((homeElo + 55 - awayElo) / 600, -0.35, 0.35);
-    const homeShare = clamp(0.545 + eloDelta * 0.26, 0.36, 0.72);
+    // Home advantage + Elo strength split + real sportsbook moneyline anchor when available
+    const statEloDelta = clamp((homeElo + 55 - awayElo) / 600, -0.35, 0.35);
+    let homeShare = clamp(0.545 + statEloDelta * 0.26, 0.34, 0.74);
+
+    if (realOdds?.moneyline?.home && realOdds.moneyline.away) {
+      const invH = 1 / realOdds.moneyline.home;
+      const invA = 1 / realOdds.moneyline.away;
+      const invD = realOdds.moneyline.draw ? 1 / realOdds.moneyline.draw : 0;
+      const invSum = invH + invA + invD;
+      if (invSum > 0) {
+        const pHome = invH / invSum;
+        const pDraw = invD / invSum;
+        // Expected points share in [0, 1] counting draws as 0.5
+        const mktExpHome = clamp(pHome + 0.5 * pDraw, 0.08, 0.92);
+        // Poisson-calibrated mapping from 1X2 win expectation to home goal share
+        const mktHomeShare = clamp(0.5 + (mktExpHome - 0.5) * 0.86, 0.2, 0.82);
+        // Blend statistical Elo share (20%) with real sharp moneyline share (80%)
+        homeShare = clamp(homeShare * 0.2 + mktHomeShare * 0.8, 0.2, 0.82);
+
+        // Align Elo differential gently (45%) with market-implied strength gap (removing ~55pt home advantage)
+        const mktImpliedEloGap = clamp(
+          400 * Math.log10(mktExpHome / (1 - mktExpHome)) - 55,
+          -420,
+          420
+        );
+        const currentGap = homeElo - awayElo;
+        const blendedGap = currentGap * 0.55 + mktImpliedEloGap * 0.45;
+        const avgElo = (homeElo + awayElo) / 2;
+        homeElo = Math.round(clamp(avgElo + blendedGap / 2, 1300, 2200));
+        awayElo = Math.round(clamp(avgElo - blendedGap / 2, 1300, 2200));
+      }
+    }
+
     const formTempoBoost =
       homeSignals?.formWinPct !== undefined && awaySignals?.formWinPct !== undefined
         ? ((homeSignals.formWinPct + awaySignals.formWinPct) - 1.0) * 0.16
@@ -1295,8 +1616,8 @@ function deriveTeamParams(
       3.95
     );
 
-    homeLambda = round2(clamp(adjustedTotal * homeShare, 0.65, 2.85));
-    awayLambda = round2(clamp(adjustedTotal * (1 - homeShare), 0.55, 2.45));
+    homeLambda = round2(clamp(adjustedTotal * homeShare, 0.42, 3.25));
+    awayLambda = round2(clamp(adjustedTotal * (1 - homeShare), 0.42, 3.05));
     rho = round2(-0.045 - u4 * 0.05);
     alpha = round2(0.08 + u4 * 0.08);
     bivariateCov = round2(0.09 + u3 * 0.14);
@@ -2265,6 +2586,14 @@ async function fetchFromEspnLiveApi(): Promise<EspnFetchResult> {
           homeXgAvg: homeL,
           awayXgAvg: awayL,
           lines,
+          realMarketOdds:
+            realOdds?.moneyline || realOdds?.pointSpread
+              ? {
+                  bookmaker: realOdds.bookmaker || 'DraftKings',
+                  moneyline: realOdds.moneyline,
+                  spread: realOdds.pointSpread,
+                }
+              : undefined,
           updatedAt: new Date().toISOString(),
           source: 'espn-live',
         });
@@ -2359,6 +2688,7 @@ async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
         status: resolvedStatus,
         liveScore: espnMatch?.liveScore ?? om.liveScore,
         liveClock: espnMatch?.liveClock ?? om.liveClock,
+        realMarketOdds: om.realMarketOdds ?? espnMatch?.realMarketOdds,
       });
     }
 
@@ -2384,7 +2714,7 @@ async function loadLiveMarkets(forceRefresh = false): Promise<LiveMatch[]> {
     // and backfill any missing team logos via secondary source (TheSportsDB) concurrently
     await Promise.all([
       enrichMatchesWithRealLastFiveForm(merged),
-      enrichMissingLogosFromSecondarySource(merged, 20),
+      enrichMissingLogosFromSecondarySource(merged, 40),
     ]);
   }
 
@@ -2979,7 +3309,7 @@ export function createApiApp() {
       .map(buildFinishedAuditMatch)
       .sort((a, b) => new Date(b.kickoffTime).getTime() - new Date(a.kickoffTime).getTime());
 
-    await enrichMissingLogosFromSecondarySource(list, 20);
+    await enrichMissingLogosFromSecondarySource(list, 40);
 
     cachedAuditMatches = list;
     lastAuditFetchMs = now;

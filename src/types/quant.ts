@@ -88,6 +88,20 @@ export interface MatchMlFeatures {
   restAdvantage: number; // días netos de descanso (-2 a +2)
 }
 
+export interface RealDerivedMarketOdds {
+  bookmaker?: string;
+  moneyline?: {
+    home: number;
+    draw?: number;
+    away: number;
+  };
+  spread?: {
+    homeLine: number;
+    homeOdds: number;
+    awayOdds: number;
+  };
+}
+
 export interface LiveMatch {
   id: string;
   sport: SportId;
@@ -120,6 +134,7 @@ export interface LiveMatch {
   homeXgAvg: number;
   awayXgAvg: number;
   lines: MarketLine[];
+  realMarketOdds?: RealDerivedMarketOdds;
   updatedAt: string;
   source: 'the-odds-api' | 'espn-live' | 'market-feed';
 }
@@ -209,6 +224,7 @@ export interface DerivedSoccerOption {
   kellyFull: number;
   recommendedStake: number;
   bookmaker: string;
+  isRealOdds?: boolean;
   liveOutcome?: 'won' | 'lost'; // Irreversible outcome already decided during a live match
 }
 

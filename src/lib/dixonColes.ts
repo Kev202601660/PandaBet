@@ -990,13 +990,13 @@ export function computeFullDiscreteGrid(
         ? eloCal.calHome
         : m === 'ml-gbdt'
           ? mlParams!.adjHomeLambda
-          : homeLambda;
+          : homeLambda * 0.45 + eloCal.calHome * 0.55;
     const aMean =
       m === 'bivariate-poisson-xg-elo'
         ? eloCal.calAway
         : m === 'ml-gbdt'
           ? mlParams!.adjAwayLambda
-          : awayLambda;
+          : awayLambda * 0.45 + eloCal.calAway * 0.55;
 
     const effectiveAlpha =
       m === 'negative-binomial'
@@ -1126,10 +1126,14 @@ export function computeSoccerDerivedMarkets(
     return { homeWin, draw, awayWin, bttsYes, bttsNo, ahHome, ahAway, ahPush };
   };
 
-  // Pick a clean half-goal or integer Asian Handicap line proportional to expected goal diff
+  // Use real bookmaker spread line whenever ESPN/DraftKings publishes one; otherwise derive from expected goal diff
+  const realSpread = match.realMarketOdds?.spread;
+  const realMoneyline = match.realMarketOdds?.moneyline;
   const expectedDiff = match.homeLambda - match.awayLambda + (match.homeElo - match.awayElo) / 600;
   let ahHomeLine = 0;
-  if (expectedDiff >= 1.15) ahHomeLine = -1.5;
+  if (realSpread && Number.isFinite(realSpread.homeLine)) {
+    ahHomeLine = realSpread.homeLine;
+  } else if (expectedDiff >= 1.15) ahHomeLine = -1.5;
   else if (expectedDiff >= 0.72) ahHomeLine = -1.0;
   else if (expectedDiff >= 0.28) ahHomeLine = -0.5;
   else if (expectedDiff <= -1.15) ahHomeLine = 1.5;
@@ -1139,7 +1143,7 @@ export function computeSoccerDerivedMarkets(
 
   const modelStats = summarizeGrid(grid, ahHomeLine);
   const mktStats = summarizeGrid(marketGrid, ahHomeLine);
-  const bookmaker = match.lines[0]?.bookmaker ?? 'Pinnacle';
+  const bookmaker = match.realMarketOdds?.bookmaker ?? match.lines[0]?.bookmaker ?? 'Pinnacle';
 
   const buildOption = (
     marketType: '1x2' | 'btts' | 'asian-handicap',
@@ -1151,11 +1155,19 @@ export function computeSoccerDerivedMarkets(
     pushProb: number,
     marketFairProb: number,
     vigFactor: number,
-    seedSuffix: string
+    seedSuffix: string,
+    realOddsOverride?: number
   ): import('../types/quant.ts').DerivedSoccerOption => {
-    const bias = (deterministicUnit(`${match.id}-${seedSuffix}`) - 0.5) * 0.085;
-    const adjMarketProb = Math.max(0.06, Math.min(0.92, marketFairProb + bias));
-    const odds = roundOdds(1 / (adjMarketProb * vigFactor));
+    const isRealOdds =
+      typeof realOddsOverride === 'number' && Number.isFinite(realOddsOverride) && realOddsOverride > 1.01;
+    let odds: number;
+    if (isRealOdds) {
+      odds = roundOdds(realOddsOverride);
+    } else {
+      const bias = (deterministicUnit(`${match.id}-${seedSuffix}`) - 0.5) * 0.034;
+      const adjMarketProb = Math.max(0.05, Math.min(0.93, marketFairProb + bias));
+      odds = roundOdds(1 / (adjMarketProb * vigFactor));
+    }
     const impliedProb = 1 / odds;
     const loseProb = Math.max(0, 1 - modelProb - pushProb);
     const ev = modelProb * (odds - 1) - loseProb;
@@ -1185,6 +1197,7 @@ export function computeSoccerDerivedMarkets(
       kellyFull,
       recommendedStake: stake,
       bookmaker,
+      isRealOdds,
       liveOutcome,
     };
   };
@@ -1201,7 +1214,8 @@ export function computeSoccerDerivedMarkets(
       0,
       mktStats.homeWin,
       vig1x2,
-      '1x2-home'
+      '1x2-home',
+      realMoneyline?.home
     ),
     buildOption(
       '1x2',
@@ -1213,7 +1227,8 @@ export function computeSoccerDerivedMarkets(
       0,
       mktStats.draw,
       vig1x2,
-      '1x2-draw'
+      '1x2-draw',
+      realMoneyline?.draw
     ),
     buildOption(
       '1x2',
@@ -1225,7 +1240,8 @@ export function computeSoccerDerivedMarkets(
       0,
       mktStats.awayWin,
       vig1x2,
-      '1x2-away'
+      '1x2-away',
+      realMoneyline?.away
     ),
   ];
 
@@ -1275,7 +1291,8 @@ export function computeSoccerDerivedMarkets(
         modelStats.ahPush,
         mktStats.ahHome / ahNonPushMkt,
         vigAh,
-        'ah-home'
+        'ah-home',
+        realSpread?.homeOdds
       ),
       buildOption(
         'asian-handicap',
@@ -1287,7 +1304,8 @@ export function computeSoccerDerivedMarkets(
         modelStats.ahPush,
         mktStats.ahAway / ahNonPushMkt,
         vigAh,
-        'ah-away'
+        'ah-away',
+        realSpread?.awayOdds
       ),
     ],
   };

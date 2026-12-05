@@ -529,6 +529,18 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Calculados en tiempo real con {MODEL_META[selectedModel].shortName}
+                    {(() => {
+                      const activeOpts =
+                        soccerMarketTab === '1x2'
+                          ? soccerMarkets.oneXTwo
+                          : soccerMarketTab === 'btts'
+                            ? soccerMarkets.btts
+                            : soccerMarkets.asianHandicap.options;
+                      const hasReal = activeOpts.some((o) => o.isRealOdds);
+                      return hasReal
+                        ? ` · Cuotas reales ${activeOpts[0]?.bookmaker ?? 'DraftKings'}`
+                        : ' · Referencia de matriz';
+                    })()}
                   </p>
                 </div>
 

@@ -131,6 +131,17 @@ export async function ensureNeonSchema(): Promise<NeonQueryFunction<false, false
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `;
+
+      await sql`
+        CREATE TABLE IF NOT EXISTS pandabet_team_logos (
+          cache_key TEXT PRIMARY KEY,
+          sport TEXT NOT NULL,
+          team_name TEXT NOT NULL,
+          logo_url TEXT NOT NULL,
+          source TEXT NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
     })().catch((err) => {
       schemaReadyPromise = null;
       throw err;
@@ -603,5 +614,69 @@ export async function replaceParlayLegsInNeon(legs: ParlayLeg[]): Promise<boolea
     `;
   }
 
+  return true;
+}
+
+export async function loadCachedTeamLogosFromNeon(): Promise<
+  Array<{ cacheKey: string; sport: SportId; teamName: string; logoUrl: string }>
+> {
+  const sql = await ensureNeonSchema();
+  if (!sql) return [];
+
+  const rows = (await sql`
+    SELECT cache_key, sport, team_name, logo_url
+    FROM pandabet_team_logos
+    ORDER BY updated_at DESC
+    LIMIT 2000
+  `) as Array<{
+    cache_key: string;
+    sport: string;
+    team_name: string;
+    logo_url: string;
+  }>;
+
+  const out: Array<{ cacheKey: string; sport: SportId; teamName: string; logoUrl: string }> = [];
+  for (const row of rows) {
+    if (!row.cache_key || !row.team_name || !row.logo_url?.startsWith('https://')) continue;
+    const sport = ALLOWED_SPORTS.has(row.sport as SportId) ? (row.sport as SportId) : null;
+    if (!sport) continue;
+    out.push({
+      cacheKey: row.cache_key,
+      sport,
+      teamName: row.team_name,
+      logoUrl: row.logo_url,
+    });
+  }
+  return out;
+}
+
+export async function upsertTeamLogoInNeon(
+  cacheKey: string,
+  sport: SportId,
+  teamName: string,
+  logoUrl: string,
+  source: string
+): Promise<boolean> {
+  if (!cacheKey || !teamName || !logoUrl.startsWith('https://')) return false;
+  if (!ALLOWED_SPORTS.has(sport)) return false;
+
+  const sql = await ensureNeonSchema();
+  if (!sql) return false;
+
+  await sql`
+    INSERT INTO pandabet_team_logos (cache_key, sport, team_name, logo_url, source, updated_at)
+    VALUES (
+      ${cacheKey.slice(0, 180)},
+      ${sport},
+      ${teamName.slice(0, 180)},
+      ${logoUrl.slice(0, 500)},
+      ${source.slice(0, 40)},
+      NOW()
+    )
+    ON CONFLICT (cache_key) DO UPDATE SET
+      logo_url = EXCLUDED.logo_url,
+      source = EXCLUDED.source,
+      updated_at = NOW()
+  `;
   return true;
 }
