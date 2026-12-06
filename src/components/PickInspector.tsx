@@ -611,11 +611,19 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                       {activeOptions.map((opt) => {
                         const inParlay = parlayLegIds.has(opt.optionId);
                         const isPlaced = placedDerivedId === opt.optionId;
+                        const isThreeWay = activeOptions.length === 3;
+                        const actionableMinProb = isThreeWay ? 0.38 : 0.45;
+                        const underdogMinProb = isThreeWay ? 0.28 : 0.30;
                         const isActionablePick =
-                          !opt.liveOutcome && opt.ev >= 0.02 && opt.modelProb >= 0.35;
+                          !opt.liveOutcome && opt.ev >= 0.02 && opt.modelProb >= actionableMinProb;
+                        const isUnderdogValue =
+                          !opt.liveOutcome &&
+                          opt.ev >= 0.02 &&
+                          opt.modelProb >= underdogMinProb &&
+                          opt.modelProb < actionableMinProb;
                         const isLongshotValue =
-                          !opt.liveOutcome && opt.ev > 0 && opt.modelProb < 0.35;
-                        const favoriteThreshold = activeOptions.length === 3 ? 0.48 : 0.55;
+                          !opt.liveOutcome && opt.ev > 0 && opt.modelProb < underdogMinProb;
+                        const favoriteThreshold = isThreeWay ? 0.48 : 0.55;
                         const isClearFavorite =
                           effectiveTab === '1x2' &&
                           opt.modelProb === topProb &&
@@ -665,7 +673,7 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                                   className={`font-semibold ${
                                     isActionablePick
                                       ? 'text-emerald-700 dark:text-[#ABF43F]'
-                                      : isLongshotValue
+                                      : isUnderdogValue || isLongshotValue
                                         ? 'text-amber-600 dark:text-amber-400'
                                         : opt.ev > 0
                                           ? 'text-slate-800 dark:text-[#3FF4E5]'
@@ -676,21 +684,26 @@ export const PickInspector: React.FC<PickInspectorProps> = ({
                                   {(opt.ev * 100).toFixed(2)}%
                                 </span>
                               </div>
-                              {(isActionablePick || isLongshotValue || isClearFavorite) && (
+                              {(isActionablePick ||
+                                isUnderdogValue ||
+                                isLongshotValue ||
+                                isClearFavorite) && (
                                 <p
                                   className={`mt-1 text-[10px] font-medium ${
                                     isActionablePick
                                       ? 'text-emerald-700 dark:text-[#ABF43F]'
-                                      : isLongshotValue
+                                      : isUnderdogValue || isLongshotValue
                                         ? 'text-amber-600 dark:text-amber-400'
                                         : 'text-slate-500 dark:text-slate-400'
                                   }`}
                                 >
                                   {isActionablePick
                                     ? 'Pick recomendado (+EV)'
-                                    : isLongshotValue
-                                      ? 'Solo cuota alta · Baja prob.'
-                                      : 'Favorito del modelo'}
+                                    : isUnderdogValue
+                                      ? 'Valor en underdog (riesgo alto)'
+                                      : isLongshotValue
+                                        ? 'Solo cuota alta · Baja prob.'
+                                        : 'Favorito del modelo'}
                                 </p>
                               )}
                             </div>

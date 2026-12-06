@@ -2547,9 +2547,16 @@ async function fetchFromEspnLiveApi(): Promise<EspnFetchResult> {
           // Blend our statistical total estimate (35%) with real market over/under anchor (65%)
           const modelTotal = homeL + awayL;
           const blendedTotal = espnOverUnder * 0.65 + modelTotal * 0.35;
-          const scale = blendedTotal / Math.max(0.5, modelTotal);
-          homeL = round2(homeL * scale);
-          awayL = round2(awayL * scale);
+          if (ep.sport === 'nba' || ep.sport === 'football') {
+            // Preserve additive spread margin in point-based sports regardless of total pace
+            const margin = homeL - awayL;
+            homeL = round2(Math.max(4, (blendedTotal + margin) / 2));
+            awayL = round2(Math.max(4, (blendedTotal - margin) / 2));
+          } else {
+            const scale = blendedTotal / Math.max(0.5, modelTotal);
+            homeL = round2(homeL * scale);
+            awayL = round2(awayL * scale);
+          }
         }
 
         const lineValues =

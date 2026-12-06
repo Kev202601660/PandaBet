@@ -1591,39 +1591,41 @@ export function computeDerivedMarkets(
           : match.awayLambda * 0.55 + eloCal.calAway * 0.45;
 
     const muMargin = hMean - aMean;
-    // Empirical final-margin standard deviations (NBA ~12.6, NFL ~13.6, NCAAF ~16.2)
-    const baseMarginSd = match.sport === 'nba' ? 12.6 : isCollegeFootball ? 16.2 : 13.6;
+    // Empirical margin SDs: Moneyline conversion curves (NBA ~11.4, NFL ~10.8, NCAAF ~13.4)
+    // and full-game spread cover SDs (NBA ~12.2, NFL ~13.0, NCAAF ~14.8)
+    const baseMlSd = match.sport === 'nba' ? 11.4 : isCollegeFootball ? 13.4 : 10.8;
+    const baseSpreadSd = match.sport === 'nba' ? 12.2 : isCollegeFootball ? 14.8 : 13.0;
     const dispFactor =
       m === 'negative-binomial'
-        ? 1.04
+        ? 1.035
         : m === 'ml-gbdt'
-          ? 1 + (mlParams!.tailAlpha - 0.05) * 0.15
+          ? 1 + (mlParams!.tailAlpha - 0.05) * 0.12
           : 1.0;
-    const marginSd = baseMarginSd * dispFactor;
+    const mlSd = baseMlSd * dispFactor;
+    const spreadSd = baseSpreadSd * dispFactor;
 
-    const rawHomeWin = 1 - normalCdf((0 - muMargin) / marginSd);
-    const calMl = calibrateBinaryProbs(rawHomeWin, 1 - rawHomeWin, match.sport);
+    const rawHomeWin = Math.min(0.97, Math.max(0.03, 1 - normalCdf((0 - muMargin) / mlSd)));
+    const rawAwayWin = 1 - rawHomeWin;
 
     const isIntSpread = Math.abs(spreadHomeLine - Math.round(spreadHomeLine)) < 1e-6;
-    let rawHomeCover: number;
-    let rawAwayCover: number;
+    let spHome: number;
+    let spAway: number;
     let pushProb = 0;
 
     if (isIntSpread) {
-      rawHomeCover = 1 - normalCdf((-spreadHomeLine + 0.5 - muMargin) / marginSd);
-      rawAwayCover = normalCdf((-spreadHomeLine - 0.5 - muMargin) / marginSd);
-      pushProb = Math.max(0, 1 - rawHomeCover - rawAwayCover);
+      spHome = 1 - normalCdf((-spreadHomeLine + 0.5 - muMargin) / spreadSd);
+      spAway = normalCdf((-spreadHomeLine - 0.5 - muMargin) / spreadSd);
+      pushProb = Math.max(0, 1 - spHome - spAway);
     } else {
-      rawHomeCover = 1 - normalCdf((-spreadHomeLine - muMargin) / marginSd);
-      rawAwayCover = 1 - rawHomeCover;
+      spHome = Math.min(0.97, Math.max(0.03, 1 - normalCdf((-spreadHomeLine - muMargin) / spreadSd)));
+      spAway = 1 - spHome;
     }
-    const calSpread = calibrateBinaryProbs(rawHomeCover, rawAwayCover, match.sport);
 
     return {
-      mlHome: calMl.overProb,
-      mlAway: calMl.underProb,
-      spHome: calSpread.overProb,
-      spAway: calSpread.underProb,
+      mlHome: rawHomeWin,
+      mlAway: rawAwayWin,
+      spHome,
+      spAway,
       spPush: pushProb,
     };
   };
