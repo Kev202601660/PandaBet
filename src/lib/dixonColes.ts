@@ -1313,10 +1313,422 @@ export function computeSoccerDerivedMarkets(
   return { oneXTwo, btts, asianHandicap };
 }
 
+/**
+ * Computes Moneyline + Handicap/Spread/Puck Line (+ BTTS for soccer) for any sport.
+ * Uses the exact discrete bivariate matrix for Soccer & NHL (with OT/SO resolution for NHL)
+ * and a calibrated Normal margin distribution for NBA & NFL/NCAAF.
+ */
+export function computeDerivedMarkets(
+  match: LiveMatch,
+  modelType: ModelType,
+  currentBankroll: number,
+  bankrollConfig: BankrollConfig
+): import('../types/quant.ts').MatchDerivedMarkets {
+  if (match.sport === 'soccer') {
+    const soccer = computeSoccerDerivedMarkets(match, modelType, currentBankroll, bankrollConfig);
+    return {
+      moneyline: soccer.oneXTwo,
+      btts: soccer.btts,
+      handicap: {
+        homeLine: soccer.asianHandicap.homeLine,
+        label: 'Hándicap Asiático',
+        options: soccer.asianHandicap.options,
+      },
+    };
+  }
+
+  const realMoneyline = match.realMarketOdds?.moneyline;
+  const realSpread = match.realMarketOdds?.spread;
+  const bookmaker = match.realMarketOdds?.bookmaker ?? match.lines[0]?.bookmaker ?? 'DraftKings';
+  const fmtLine = (val: number) => {
+    if (Math.abs(val) < 1e-6) return '0.0';
+    return val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1);
+  };
+
+  const buildOption = (
+    marketType: '1x2' | 'asian-handicap',
+    selectionKey: 'home' | 'away' | 'ah_home' | 'ah_away',
+    label: string,
+    shortLabel: string,
+    line: number,
+    modelProb: number,
+    pushProb: number,
+    marketFairProb: number,
+    vigFactor: number,
+    seedSuffix: string,
+    realOddsOverride?: number
+  ): import('../types/quant.ts').DerivedSoccerOption => {
+    const isRealOdds =
+      typeof realOddsOverride === 'number' &&
+      Number.isFinite(realOddsOverride) &&
+      realOddsOverride > 1.01;
+    let odds: number;
+    if (isRealOdds) {
+      odds = roundOdds(realOddsOverride);
+    } else {
+      const bias = (deterministicUnit(`${match.id}-${seedSuffix}`) - 0.5) * 0.03;
+      const adjMarketProb = Math.max(0.06, Math.min(0.94, marketFairProb + bias));
+      odds = roundOdds(1 / (adjMarketProb * vigFactor));
+    }
+    const impliedProb = 1 / odds;
+    const loseProb = Math.max(0, 1 - modelProb - pushProb);
+    const ev = modelProb * (odds - 1) - loseProb;
+    const edge = modelProb - impliedProb;
+    const effWinProb = pushProb < 0.99 ? modelProb / (1 - pushProb) : modelProb;
+    const fairOdds = effWinProb > 0.005 ? 1 / effWinProb : 99;
+    const kellyFull = odds > 1 && ev > 0 ? Math.max(0, ev / (odds - 1)) : 0;
+    const liveOutcome = getLiveDerivedOutcome(match, marketType, selectionKey);
+    const { stake } = liveOutcome
+      ? { stake: 0 }
+      : calculateStake(ev, kellyFull, currentBankroll, bankrollConfig);
+
+    return {
+      optionId: `${match.id}-${marketType}-${selectionKey}-${line}`,
+      marketType,
+      selectionKey,
+      label,
+      shortLabel,
+      line,
+      odds,
+      modelProb,
+      pushProb,
+      impliedProb,
+      fairOdds,
+      edge,
+      ev,
+      kellyFull,
+      recommendedStake: stake,
+      bookmaker,
+      isRealOdds,
+      liveOutcome,
+    };
+  };
+
+  if (match.sport === 'nhl') {
+    const grid = computeFullDiscreteGrid(
+      match.homeLambda,
+      match.awayLambda,
+      match.rho,
+      match.alpha,
+      match.bivariateCov,
+      match.homeElo,
+      match.awayElo,
+      match.mlFeatures,
+      modelType,
+      'nhl'
+    );
+    const marketGrid = computeFullDiscreteGrid(
+      match.homeLambda,
+      match.awayLambda,
+      match.rho * 0.35,
+      match.alpha,
+      match.bivariateCov * 0.45,
+      match.homeElo,
+      match.awayElo,
+      match.mlFeatures,
+      'bivariate-poisson-xg-elo',
+      'nhl'
+    );
+
+    const summarizeNhlGrid = (g: number[][], puckLineHome: number) => {
+      let regHome = 0;
+      let regDraw = 0;
+      let regAway = 0;
+      for (let h = 0; h < g.length; h++) {
+        for (let a = 0; a < g[h].length; a++) {
+          const p = g[h][a];
+          if (h > a) regHome += p;
+          else if (h === a) regDraw += p;
+          else regAway += p;
+        }
+      }
+      // OT/SO resolves regulation ties by 1 goal, tilting slightly toward stronger side
+      const otHomeShare = 0.5 + Math.max(-0.08, Math.min(0.08, (regHome - regAway) * 0.22));
+      const mlHome = regHome + regDraw * otHomeShare;
+      const mlAway = Math.max(0.01, 1 - mlHome);
+
+      let plHome = 0;
+      let plAway = 0;
+      let plPush = 0;
+      for (let h = 0; h < g.length; h++) {
+        for (let a = 0; a < g[h].length; a++) {
+          const p = g[h][a];
+          if (h === a) {
+            // Regulation tie -> OT winner wins by exactly 1 goal
+            const homeOtDiff = 1 + puckLineHome;
+            if (Math.abs(homeOtDiff) < 1e-6) plPush += p * otHomeShare;
+            else if (homeOtDiff > 0) plHome += p * otHomeShare;
+            else plAway += p * otHomeShare;
+
+            const awayOtDiff = -1 + puckLineHome;
+            if (Math.abs(awayOtDiff) < 1e-6) plPush += p * (1 - otHomeShare);
+            else if (awayOtDiff > 0) plHome += p * (1 - otHomeShare);
+            else plAway += p * (1 - otHomeShare);
+          } else {
+            const diff = h - a + puckLineHome;
+            if (Math.abs(diff) < 1e-6) plPush += p;
+            else if (diff > 0) plHome += p;
+            else plAway += p;
+          }
+        }
+      }
+      return { mlHome, mlAway, plHome, plAway, plPush };
+    };
+
+    const defaultPuckLine = match.homeLambda >= match.awayLambda ? -1.5 : 1.5;
+    const homeLine =
+      realSpread && Number.isFinite(realSpread.homeLine) ? realSpread.homeLine : defaultPuckLine;
+    const awayLine = homeLine === 0 ? 0 : -homeLine;
+
+    const modelStats = summarizeNhlGrid(grid, homeLine);
+    const mktStats = summarizeNhlGrid(marketGrid, homeLine);
+    const plNonPushMkt = Math.max(0.1, mktStats.plHome + mktStats.plAway);
+
+    return {
+      moneyline: [
+        buildOption(
+          '1x2',
+          'home',
+          `Gana ${match.homeTeam} (ML)`,
+          'Local · ML',
+          0,
+          modelStats.mlHome,
+          0,
+          mktStats.mlHome,
+          1.042,
+          'nhl-ml-home',
+          realMoneyline?.home
+        ),
+        buildOption(
+          '1x2',
+          'away',
+          `Gana ${match.awayTeam} (ML)`,
+          'Visitante · ML',
+          0,
+          modelStats.mlAway,
+          0,
+          mktStats.mlAway,
+          1.042,
+          'nhl-ml-away',
+          realMoneyline?.away
+        ),
+      ],
+      handicap: {
+        homeLine,
+        label: 'Puck Line',
+        options: [
+          buildOption(
+            'asian-handicap',
+            'ah_home',
+            `${match.homeTeam} ${fmtLine(homeLine)}`,
+            `Local ${fmtLine(homeLine)}`,
+            homeLine,
+            modelStats.plHome,
+            modelStats.plPush,
+            mktStats.plHome / plNonPushMkt,
+            1.042,
+            'nhl-pl-home',
+            realSpread?.homeOdds
+          ),
+          buildOption(
+            'asian-handicap',
+            'ah_away',
+            `${match.awayTeam} ${fmtLine(awayLine)}`,
+            `Visit. ${fmtLine(awayLine)}`,
+            awayLine,
+            modelStats.plAway,
+            modelStats.plPush,
+            mktStats.plAway / plNonPushMkt,
+            1.042,
+            'nhl-pl-away',
+            realSpread?.awayOdds
+          ),
+        ],
+      },
+    };
+  }
+
+  // NBA & NFL / NCAAF: Calibrated Normal Margin Distribution
+  const isCollegeFootball =
+    match.sport === 'football' &&
+    typeof match.league === 'string' &&
+    /ncaa|college/i.test(match.league);
+
+  const evaluateSingleMarginModel = (
+    m: Exclude<ModelType, 'ensemble'>,
+    spreadHomeLine: number
+  ) => {
+    const eloCal = calibrateRatesWithElo(
+      match.homeLambda,
+      match.awayLambda,
+      match.homeElo,
+      match.awayElo,
+      match.sport
+    );
+    const mlParams =
+      m === 'ml-gbdt'
+        ? computeMlGbdtParameters(
+            eloCal.calHome,
+            eloCal.calAway,
+            match.homeElo,
+            match.awayElo,
+            match.mlFeatures,
+            match.sport
+          )
+        : null;
+
+    const hMean =
+      m === 'bivariate-poisson-xg-elo'
+        ? eloCal.calHome
+        : m === 'ml-gbdt'
+          ? mlParams!.adjHomeLambda
+          : match.homeLambda * 0.55 + eloCal.calHome * 0.45;
+    const aMean =
+      m === 'bivariate-poisson-xg-elo'
+        ? eloCal.calAway
+        : m === 'ml-gbdt'
+          ? mlParams!.adjAwayLambda
+          : match.awayLambda * 0.55 + eloCal.calAway * 0.45;
+
+    const muMargin = hMean - aMean;
+    // Empirical final-margin standard deviations (NBA ~12.6, NFL ~13.6, NCAAF ~16.2)
+    const baseMarginSd = match.sport === 'nba' ? 12.6 : isCollegeFootball ? 16.2 : 13.6;
+    const dispFactor =
+      m === 'negative-binomial'
+        ? 1.04
+        : m === 'ml-gbdt'
+          ? 1 + (mlParams!.tailAlpha - 0.05) * 0.15
+          : 1.0;
+    const marginSd = baseMarginSd * dispFactor;
+
+    const rawHomeWin = 1 - normalCdf((0 - muMargin) / marginSd);
+    const calMl = calibrateBinaryProbs(rawHomeWin, 1 - rawHomeWin, match.sport);
+
+    const isIntSpread = Math.abs(spreadHomeLine - Math.round(spreadHomeLine)) < 1e-6;
+    let rawHomeCover: number;
+    let rawAwayCover: number;
+    let pushProb = 0;
+
+    if (isIntSpread) {
+      rawHomeCover = 1 - normalCdf((-spreadHomeLine + 0.5 - muMargin) / marginSd);
+      rawAwayCover = normalCdf((-spreadHomeLine - 0.5 - muMargin) / marginSd);
+      pushProb = Math.max(0, 1 - rawHomeCover - rawAwayCover);
+    } else {
+      rawHomeCover = 1 - normalCdf((-spreadHomeLine - muMargin) / marginSd);
+      rawAwayCover = 1 - rawHomeCover;
+    }
+    const calSpread = calibrateBinaryProbs(rawHomeCover, rawAwayCover, match.sport);
+
+    return {
+      mlHome: calMl.overProb,
+      mlAway: calMl.underProb,
+      spHome: calSpread.overProb,
+      spAway: calSpread.underProb,
+      spPush: pushProb,
+    };
+  };
+
+  const defaultMargin = match.homeLambda - match.awayLambda;
+  const derivedSpread = Math.round(-defaultMargin * 2) / 2;
+  const homeLine =
+    realSpread && Number.isFinite(realSpread.homeLine)
+      ? realSpread.homeLine
+      : Math.abs(derivedSpread) < 0.25
+        ? -1.5
+        : derivedSpread;
+  const awayLine = homeLine === 0 ? 0 : -homeLine;
+
+  const evaluateMarginModel = (m: ModelType, spreadHomeLine: number) => {
+    if (m !== 'ensemble') {
+      return evaluateSingleMarginModel(m, spreadHomeLine);
+    }
+    const w = getEnsembleWeights(match.sport);
+    const rBiv = evaluateSingleMarginModel('bivariate-poisson-xg-elo', spreadHomeLine);
+    const rDc = evaluateSingleMarginModel('dixon-coles', spreadHomeLine);
+    const rNb = evaluateSingleMarginModel('negative-binomial', spreadHomeLine);
+    const rMl = evaluateSingleMarginModel('ml-gbdt', spreadHomeLine);
+    return {
+      mlHome: rBiv.mlHome * w.biv + rDc.mlHome * w.dc + rNb.mlHome * w.nb + rMl.mlHome * w.ml,
+      mlAway: rBiv.mlAway * w.biv + rDc.mlAway * w.dc + rNb.mlAway * w.nb + rMl.mlAway * w.ml,
+      spHome: rBiv.spHome * w.biv + rDc.spHome * w.dc + rNb.spHome * w.nb + rMl.spHome * w.ml,
+      spAway: rBiv.spAway * w.biv + rDc.spAway * w.dc + rNb.spAway * w.nb + rMl.spAway * w.ml,
+      spPush: rBiv.spPush * w.biv + rDc.spPush * w.dc + rNb.spPush * w.nb + rMl.spPush * w.ml,
+    };
+  };
+
+  const modelStats = evaluateMarginModel(modelType, homeLine);
+  const mktStats = evaluateSingleMarginModel('bivariate-poisson-xg-elo', homeLine);
+  const spNonPushMkt = Math.max(0.1, mktStats.spHome + mktStats.spAway);
+
+  return {
+    moneyline: [
+      buildOption(
+        '1x2',
+        'home',
+        `Gana ${match.homeTeam} (ML)`,
+        'Local · ML',
+        0,
+        modelStats.mlHome,
+        0,
+        mktStats.mlHome,
+        1.044,
+        `${match.sport}-ml-home`,
+        realMoneyline?.home
+      ),
+      buildOption(
+        '1x2',
+        'away',
+        `Gana ${match.awayTeam} (ML)`,
+        'Visitante · ML',
+        0,
+        modelStats.mlAway,
+        0,
+        mktStats.mlAway,
+        1.044,
+        `${match.sport}-ml-away`,
+        realMoneyline?.away
+      ),
+    ],
+    handicap: {
+      homeLine,
+      label: 'Spread',
+      options: [
+        buildOption(
+          'asian-handicap',
+          'ah_home',
+          `${match.homeTeam} ${fmtLine(homeLine)}`,
+          `Local ${fmtLine(homeLine)}`,
+          homeLine,
+          modelStats.spHome,
+          modelStats.spPush,
+          mktStats.spHome / spNonPushMkt,
+          1.045,
+          `${match.sport}-sp-home`,
+          realSpread?.homeOdds
+        ),
+        buildOption(
+          'asian-handicap',
+          'ah_away',
+          `${match.awayTeam} ${fmtLine(awayLine)}`,
+          `Visit. ${fmtLine(awayLine)}`,
+          awayLine,
+          modelStats.spAway,
+          modelStats.spPush,
+          mktStats.spAway / spNonPushMkt,
+          1.045,
+          `${match.sport}-sp-away`,
+          realSpread?.awayOdds
+        ),
+      ],
+    },
+  };
+}
+
 export interface SoccerAltTotalLine {
   line: number;
   overProb: number;
   underProb: number;
+  pushProb?: number;
   fairOverOdds: number;
   fairUnderOdds: number;
   isOfficialLine: boolean;
@@ -1336,50 +1748,125 @@ export function computeSoccerAlternativeTotals(
   modelType: ModelType,
   targetLines: number[] = [0.5, 1.5, 2.5, 3.5, 4.5]
 ): SoccerAltTotalLine[] {
-  const grid = computeFullDiscreteGrid(
-    match.homeLambda,
-    match.awayLambda,
-    match.rho,
-    match.alpha,
-    match.bivariateCov,
-    match.homeElo,
-    match.awayElo,
-    match.mlFeatures,
-    modelType,
-    'soccer'
-  );
+  return computeAlternativeTotals(match, modelType, targetLines);
+}
 
-  // Build total-goals marginal distribution P(H + A = k)
-  const totalDist: number[] = [];
-  for (let h = 0; h < grid.length; h++) {
-    for (let a = 0; a < grid[h].length; a++) {
-      const k = h + a;
-      totalDist[k] = (totalDist[k] ?? 0) + grid[h][a];
+/**
+ * Computes Over/Under alternative totals ladder for any sport:
+ * - Soccer: 0.5, 1.5, 2.5, 3.5, 4.5
+ * - NHL: 4.5, 5.5, 6.5, 7.5 (+ official integer line if 5.0/6.0)
+ * - NBA: 5 lines in ±5 pt steps centered around the official total
+ * - NFL/NCAAF: 5 lines in ±3.5 pt steps centered around the official total
+ */
+export function computeAlternativeTotals(
+  match: LiveMatch,
+  modelType: ModelType,
+  customTargetLines?: number[]
+): SoccerAltTotalLine[] {
+  let targetLines: number[];
+  if (customTargetLines && customTargetLines.length > 0) {
+    targetLines = customTargetLines;
+  } else if (match.sport === 'soccer') {
+    targetLines = [0.5, 1.5, 2.5, 3.5, 4.5];
+  } else if (match.sport === 'nhl') {
+    const baseSet = new Set<number>([4.5, 5.5, 6.5, 7.5]);
+    const officialLine = match.lines[0]?.line;
+    if (officialLine !== undefined && officialLine >= 4 && officialLine <= 8.5) {
+      baseSet.add(officialLine);
     }
+    targetLines = Array.from(baseSet).sort((a, b) => a - b);
+  } else {
+    const baseLine =
+      match.lines[0]?.line ?? Math.round(match.homeLambda + match.awayLambda) + 0.5;
+    const step = match.sport === 'nba' ? 5 : 3.5;
+    targetLines = [-2, -1, 0, 1, 2]
+      .map((mult) => Math.round((baseLine + mult * step) * 2) / 2)
+      .filter((val) => val > 5);
   }
 
-  return targetLines.map((line) => {
-    let overProb = 0;
-    let underProb = 0;
-    for (let k = 0; k < totalDist.length; k++) {
-      const p = totalDist[k] ?? 0;
-      if (k > line) overProb += p;
-      else if (k < line) underProb += p;
-    }
-    const norm = overProb + underProb;
-    if (norm > 0) {
-      overProb /= norm;
-      underProb /= norm;
+  // Exact discrete matrix for Soccer & NHL
+  if (match.sport === 'soccer' || match.sport === 'nhl') {
+    const grid = computeFullDiscreteGrid(
+      match.homeLambda,
+      match.awayLambda,
+      match.rho,
+      match.alpha,
+      match.bivariateCov,
+      match.homeElo,
+      match.awayElo,
+      match.mlFeatures,
+      modelType,
+      match.sport
+    );
+
+    const totalDist: number[] = [];
+    for (let h = 0; h < grid.length; h++) {
+      for (let a = 0; a < grid[h].length; a++) {
+        const k = h + a;
+        totalDist[k] = (totalDist[k] ?? 0) + grid[h][a];
+      }
     }
 
+    return targetLines.map((line) => {
+      let overProb = 0;
+      let underProb = 0;
+      let pushProb = 0;
+      for (let k = 0; k < totalDist.length; k++) {
+        const p = totalDist[k] ?? 0;
+        if (Math.abs(k - line) < 1e-6) pushProb += p;
+        else if (k > line) overProb += p;
+        else underProb += p;
+      }
+      const nonPush = overProb + underProb;
+      const effOver = nonPush > 0.005 ? overProb / nonPush : overProb;
+      const effUnder = nonPush > 0.005 ? underProb / nonPush : underProb;
+      const official = match.lines.find((l) => Math.abs(l.line - line) < 0.01);
+
+      return {
+        line,
+        overProb,
+        underProb,
+        pushProb,
+        fairOverOdds: effOver > 0.005 ? 1 / effOver : 99,
+        fairUnderOdds: effUnder > 0.005 ? 1 / effUnder : 99,
+        isOfficialLine: Boolean(official),
+        bookmaker: official?.bookmaker,
+        realOverOdds: official?.overOdds,
+        realUnderOdds: official?.underOdds,
+        liveOverOutcome: getLiveTotalsOutcome(match, 'over', line),
+        liveUnderOutcome: getLiveTotalsOutcome(match, 'under', line),
+      };
+    });
+  }
+
+  // Continuous calibrated distribution for NBA & NFL/NCAAF
+  return targetLines.map((line) => {
+    const dist = computeTotalsDistribution(
+      match.homeLambda,
+      match.awayLambda,
+      line,
+      match.rho,
+      modelType,
+      match.sport,
+      match.alpha,
+      match.mlFeatures,
+      match.bivariateCov,
+      match.homeElo,
+      match.awayElo,
+      match.league
+    );
+    const nonPush = dist.overProb + dist.underProb;
+    const effOver = nonPush > 0.005 ? dist.overProb / nonPush : dist.overProb;
+    const effUnder = nonPush > 0.005 ? dist.underProb / nonPush : dist.underProb;
     const official = match.lines.find((l) => Math.abs(l.line - line) < 0.01);
 
     return {
       line,
-      overProb,
-      underProb,
-      fairOverOdds: overProb > 0.005 ? 1 / overProb : 99,
-      fairUnderOdds: underProb > 0.005 ? 1 / underProb : 99,
+      overProb: dist.overProb,
+      underProb: dist.underProb,
+      pushProb: dist.pushProb,
+      fairOverOdds: effOver > 0.005 ? 1 / effOver : 99,
+      fairUnderOdds: effUnder > 0.005 ? 1 / effUnder : 99,
       isOfficialLine: Boolean(official),
       bookmaker: official?.bookmaker,
       realOverOdds: official?.overOdds,

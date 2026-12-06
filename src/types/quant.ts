@@ -237,6 +237,16 @@ export interface SoccerDerivedMarkets {
   };
 }
 
+export interface MatchDerivedMarkets {
+  moneyline: DerivedSoccerOption[]; // [home, draw, away] for soccer; [home, away] for NBA/NHL/NFL
+  btts?: DerivedSoccerOption[]; // soccer only
+  handicap: {
+    homeLine: number;
+    label: string; // 'Hándicap Asiático' | 'Spread' | 'Puck Line'
+    options: DerivedSoccerOption[]; // [ah_home, ah_away]
+  };
+}
+
 export interface ParlayLeg {
   id: string;
   matchId: string;

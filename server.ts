@@ -1115,19 +1115,29 @@ async function enrichMatchesWithRealLastFiveForm(matches: LiveMatch[]): Promise<
       awaySummary !== undefined
     ) {
       const sampleFactor = Math.min(homeSummary.sampleSize, awaySummary.sampleSize, 5) / 5;
-      // Statistically disciplined recent-5 blend; slightly moderated in soccer when anchored to real 1X2 moneyline
-      const baseWeight = m.sport === 'soccer' && m.realMarketOdds?.moneyline ? 0.14 : 0.22;
+      // Statistically disciplined recent-5 blend; moderated when anchored to real bookmaker ML/spread
+      const hasRealAnchor = Boolean(m.realMarketOdds?.moneyline || m.realMarketOdds?.spread);
+      const baseWeight = hasRealAnchor ? 0.14 : 0.22;
       const blend = baseWeight * sampleFactor;
 
       const recentHomeExp = (homeSummary.avgScored + awaySummary.avgConceded) / 2;
       const recentAwayExp = (awaySummary.avgScored + homeSummary.avgConceded) / 2;
 
-      m.homeLambda = round2(
-        clamp(m.homeLambda * (1 - blend) + recentHomeExp * blend, bounds.min, bounds.max)
-      );
-      m.awayLambda = round2(
-        clamp(m.awayLambda * (1 - blend) + recentAwayExp * blend, bounds.min, bounds.max)
-      );
+      const prevMargin = m.homeLambda - m.awayLambda;
+      let nextHome = clamp(m.homeLambda * (1 - blend) + recentHomeExp * blend, bounds.min, bounds.max);
+      let nextAway = clamp(m.awayLambda * (1 - blend) + recentAwayExp * blend, bounds.min, bounds.max);
+
+      // When real spread anchors NBA/NFL, let recent-5 adjust total tempo while capping margin drift to ±1.8 pts
+      if ((m.sport === 'nba' || m.sport === 'football') && m.realMarketOdds?.spread !== undefined) {
+        const nextTotal = nextHome + nextAway;
+        const maxDrift = m.sport === 'nba' ? 1.8 : 1.5;
+        const clampedMargin = clamp(nextHome - nextAway, prevMargin - maxDrift, prevMargin + maxDrift);
+        nextHome = clamp((nextTotal + clampedMargin) / 2, bounds.min, bounds.max);
+        nextAway = clamp((nextTotal - clampedMargin) / 2, bounds.min, bounds.max);
+      }
+
+      m.homeLambda = round2(nextHome);
+      m.awayLambda = round2(nextAway);
       m.homeXgAvg = m.homeLambda;
       m.awayXgAvg = m.awayLambda;
 
@@ -1636,10 +1646,21 @@ function deriveTeamParams(
       ? awaySignals.avgPoints * 0.72 + 111.2 * 0.28 - 1.2
       : 110.4 + (u2 - 0.5) * 9.0;
 
-    // Incorporate real spread when provided by ESPN
-    const spreadAdj = realOdds?.spread !== undefined ? clamp(-realOdds.spread * 0.25, -4.5, 4.5) : 0;
-    homeLambda = round2(clamp(baseHome + spreadAdj * 0.5, 98, 134));
-    awayLambda = round2(clamp(baseAway - spreadAdj * 0.5, 96, 132));
+    // Incorporate real DraftKings spread/moneyline margin while preserving real PPG total
+    const rawTotal = baseHome + baseAway;
+    const rawMargin = baseHome - baseAway;
+    let targetMargin = rawMargin;
+    if (realOdds?.spread !== undefined && Number.isFinite(realOdds.spread)) {
+      const mktMargin = clamp(-realOdds.spread, -24, 24);
+      targetMargin = rawMargin * 0.18 + mktMargin * 0.82;
+      const mktEloGap = clamp(mktMargin * 26 - 65, -420, 420);
+      const blendedGap = (homeElo - awayElo) * 0.28 + mktEloGap * 0.72;
+      const avgElo = (homeElo + awayElo) / 2;
+      homeElo = Math.round(clamp(avgElo + blendedGap / 2, 1300, 2150));
+      awayElo = Math.round(clamp(avgElo - blendedGap / 2, 1300, 2150));
+    }
+    homeLambda = round2(clamp((rawTotal + targetMargin) / 2, 92, 138));
+    awayLambda = round2(clamp((rawTotal - targetMargin) / 2, 90, 136));
     rho = 0;
     alpha = round2(0.02 + u4 * 0.025);
     bivariateCov = round2(1.4 + u3 * 1.8);
@@ -1670,8 +1691,31 @@ function deriveTeamParams(
     const awayDefFactor = awaySignals?.savePct ? clamp(1 + (0.903 - awaySignals.savePct) * 6.5, 0.85, 1.18) : 1;
     const homeDefFactor = homeSignals?.savePct ? clamp(1 + (0.903 - homeSignals.savePct) * 6.5, 0.85, 1.18) : 1;
 
-    homeLambda = round2(clamp(homeOff * awayDefFactor + 0.08, 2.25, 4.45));
-    awayLambda = round2(clamp(awayOff * homeDefFactor - 0.05, 2.05, 4.2));
+    const rawHome = clamp(homeOff * awayDefFactor + 0.08, 2.2, 4.5);
+    const rawAway = clamp(awayOff * homeDefFactor - 0.05, 2.0, 4.3);
+    const rawTotal = rawHome + rawAway;
+    let nhlHomeShare = rawHome / rawTotal;
+
+    if (realOdds?.moneyline?.home && realOdds.moneyline.away) {
+      const invH = 1 / realOdds.moneyline.home;
+      const invA = 1 / realOdds.moneyline.away;
+      const invSum = invH + invA;
+      if (invSum > 0) {
+        const pHomeMl = clamp(invH / invSum, 0.18, 0.82);
+        // NHL ML probability maps gently to regulation goal share (~0.44 slope around 0.5)
+        const mktHomeShare = clamp(0.5 + (pHomeMl - 0.5) * 0.44, 0.34, 0.66);
+        nhlHomeShare = clamp(nhlHomeShare * 0.3 + mktHomeShare * 0.7, 0.33, 0.67);
+
+        const mktEloGap = clamp(400 * Math.log10(pHomeMl / (1 - pHomeMl)) - 35, -300, 300);
+        const blendedGap = (homeElo - awayElo) * 0.6 + mktEloGap * 0.4;
+        const avgElo = (homeElo + awayElo) / 2;
+        homeElo = Math.round(clamp(avgElo + blendedGap / 2, 1300, 2100));
+        awayElo = Math.round(clamp(avgElo - blendedGap / 2, 1300, 2100));
+      }
+    }
+
+    homeLambda = round2(clamp(rawTotal * nhlHomeShare, 2.05, 4.6));
+    awayLambda = round2(clamp(rawTotal * (1 - nhlHomeShare), 1.9, 4.4));
     rho = round2(-0.015 - u4 * 0.02);
     alpha = round2(0.08 + u4 * 0.07);
     bivariateCov = round2(0.16 + u3 * 0.2);
@@ -1687,7 +1731,6 @@ function deriveTeamParams(
     awayElo = computeRealElo(isCollege ? 1510 : 1550, isCollege ? 440 : 340, uEloA, awaySignals);
 
     const baseTotal = isCollege ? 54.4 : 46.2;
-    const spreadAdj = realOdds?.spread !== undefined ? clamp(-realOdds.spread * 0.32, -8, 8) : 0;
     const eloSplit = clamp((homeElo + 45 - awayElo) / 500, -0.25, 0.25);
     const winRateTempo =
       homeSignals?.winPct !== undefined && awaySignals?.winPct !== undefined
@@ -1700,8 +1743,19 @@ function deriveTeamParams(
     );
 
     const homeShare = clamp(0.525 + eloSplit * 0.22, 0.35, 0.7);
-    homeLambda = round2(clamp(matchTotal * homeShare + spreadAdj * 0.4, 13, 44));
-    awayLambda = round2(clamp(matchTotal * (1 - homeShare) - spreadAdj * 0.4, 11, 41));
+    const rawMargin = matchTotal * (2 * homeShare - 1);
+    let targetMargin = rawMargin;
+    if (realOdds?.spread !== undefined && Number.isFinite(realOdds.spread)) {
+      const mktMargin = clamp(-realOdds.spread, -28, 28);
+      targetMargin = rawMargin * 0.18 + mktMargin * 0.82;
+      const mktEloGap = clamp(mktMargin * 24 - 50, -420, 420);
+      const blendedGap = (homeElo - awayElo) * 0.28 + mktEloGap * 0.72;
+      const avgElo = (homeElo + awayElo) / 2;
+      homeElo = Math.round(clamp(avgElo + blendedGap / 2, 1250, 2150));
+      awayElo = Math.round(clamp(avgElo - blendedGap / 2, 1250, 2150));
+    }
+    homeLambda = round2(clamp((matchTotal + targetMargin) / 2, 10, 48));
+    awayLambda = round2(clamp((matchTotal - targetMargin) / 2, 9, 45));
     rho = 0;
     alpha = round2(isCollege ? 0.07 + u4 * 0.05 : 0.045 + u4 * 0.04);
     bivariateCov = round2(isCollege ? 1.3 + u3 * 1.4 : 0.9 + u3 * 1.1);
@@ -3060,14 +3114,16 @@ export function createApiApp() {
           suggestedStatus = h === 0 || a === 0 ? 'won' : 'lost';
           reason = `Marcador final ${h}-${a} (${h === 0 || a === 0 ? 'al menos uno en cero' : 'ambos anotaron'})`;
         } else if (selectionKey === 'home') {
-          suggestedStatus = h > a ? 'won' : 'lost';
-          reason = `Marcador final ${h}-${a} (${h > a ? 'ganó Local' : h === a ? 'empate' : 'ganó Visitante'})`;
+          suggestedStatus =
+            h > a ? 'won' : sport !== 'soccer' && h === a ? 'void' : 'lost';
+          reason = `Marcador final ${h}-${a} (${h > a ? 'ganó Local' : h === a ? (sport !== 'soccer' ? 'empate (Push)' : 'empate') : 'ganó Visitante'})`;
         } else if (selectionKey === 'draw') {
           suggestedStatus = h === a ? 'won' : 'lost';
           reason = `Marcador final ${h}-${a} (${h === a ? 'empate confirmado' : 'sin empate'})`;
         } else if (selectionKey === 'away') {
-          suggestedStatus = a > h ? 'won' : 'lost';
-          reason = `Marcador final ${h}-${a} (${a > h ? 'ganó Visitante' : h === a ? 'empate' : 'ganó Local'})`;
+          suggestedStatus =
+            a > h ? 'won' : sport !== 'soccer' && h === a ? 'void' : 'lost';
+          reason = `Marcador final ${h}-${a} (${a > h ? 'ganó Visitante' : h === a ? (sport !== 'soccer' ? 'empate (Push)' : 'empate') : 'ganó Local'})`;
         } else if (selectionKey === 'ah_home' && Number.isFinite(line)) {
           const adj = h - a + line;
           suggestedStatus = Math.abs(adj) < 1e-6 ? 'void' : adj > 0 ? 'won' : 'lost';

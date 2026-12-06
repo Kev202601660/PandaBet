@@ -285,27 +285,42 @@ export function evaluateParlay(
         }
       }
     } else {
-      // NBA / NFL: Same-match totals legs (e.g., Over 224.5 + Over 228.5 → dominated by stricter threshold)
+      // NBA / NFL: Separate Totals (H + A) from Side/Margin (H - A), which are nearly orthogonal
       const overs = group.filter((l) => l.selectionKey === 'over');
       const unders = group.filter((l) => l.selectionKey === 'under');
-      let pGroup = 1;
+      const homeSides = group.filter((l) => l.selectionKey === 'home' || l.selectionKey === 'ah_home');
+      const awaySides = group.filter((l) => l.selectionKey === 'away' || l.selectionKey === 'ah_away');
+
+      let pTotals = 1;
       if (overs.length > 0 && unders.length === 0) {
-        pGroup = Math.min(...overs.map((o) => o.modelProb));
+        pTotals = Math.min(...overs.map((o) => o.modelProb));
       } else if (unders.length > 0 && overs.length === 0) {
-        pGroup = Math.min(...unders.map((u) => u.modelProb));
-      } else {
-        // Middle window (Over lower line AND Under higher line)
+        pTotals = Math.min(...unders.map((u) => u.modelProb));
+      } else if (overs.length > 0 && unders.length > 0) {
         const maxOver = Math.max(...overs.map((o) => o.line));
         const minUnder = Math.min(...unders.map((u) => u.line));
         if (maxOver >= minUnder) {
           hasConflict = true;
-          pGroup = 0;
+          pTotals = 0;
         } else {
           const pOverMin = Math.min(...overs.map((o) => o.modelProb));
           const pUnderMin = Math.min(...unders.map((u) => u.modelProb));
-          pGroup = Math.max(0, pOverMin + pUnderMin - 1);
+          pTotals = Math.max(0, pOverMin + pUnderMin - 1);
         }
       }
+
+      let pMargin = 1;
+      if (homeSides.length > 0 && awaySides.length === 0) {
+        pMargin = Math.min(...homeSides.map((s) => s.modelProb));
+      } else if (awaySides.length > 0 && homeSides.length === 0) {
+        pMargin = Math.min(...awaySides.map((s) => s.modelProb));
+      } else if (homeSides.length > 0 && awaySides.length > 0) {
+        const pHomeMin = Math.min(...homeSides.map((s) => s.modelProb));
+        const pAwayMin = Math.min(...awaySides.map((s) => s.modelProb));
+        pMargin = Math.max(0, pHomeMin + pAwayMin - 1);
+      }
+
+      const pGroup = pTotals * pMargin;
       correlatedWinProb *= pGroup;
 
       for (let i = 0; i < group.length; i++) {
@@ -313,20 +328,42 @@ export function evaluateParlay(
           const la = group[i];
           const lb = group[j];
           const indep = la.modelProb * lb.modelProb;
-          const sameDir = la.selectionKey === lb.selectionKey;
-          pairNotices.push({
-            matchId,
-            matchLabel: ref.matchLabel,
-            legALabel: la.marketLabel,
-            legBLabel: lb.marketLabel,
-            correlation: sameDir ? 0.78 : -0.65,
-            jointProb: pGroup,
-            independentProb: indep,
-            status: sameDir ? 'positive' : 'negative',
-            message: sameDir
-              ? 'Líneas alternativas del mismo partido: están altamente correlacionadas y la casa ajustará la cuota.'
-              : 'Rango intermedio (Middle) en el mismo partido: probabilidad conjunta muy reducida.',
-          });
+          const isTotal = (k: string) => k === 'over' || k === 'under';
+          const isHome = (k: string) => k === 'home' || k === 'ah_home';
+          const isAway = (k: string) => k === 'away' || k === 'ah_away';
+
+          if (isTotal(la.selectionKey) !== isTotal(lb.selectionKey)) {
+            pairNotices.push({
+              matchId,
+              matchLabel: ref.matchLabel,
+              legALabel: la.marketLabel,
+              legBLabel: lb.marketLabel,
+              correlation: 0.04,
+              jointProb: indep,
+              independentProb: indep,
+              status: 'neutral',
+              message:
+                'Total y Ganador/Spread en el mismo encuentro presentan correlación baja (prácticamente independientes).',
+            });
+          } else {
+            const sameDir =
+              la.selectionKey === lb.selectionKey ||
+              (isHome(la.selectionKey) && isHome(lb.selectionKey)) ||
+              (isAway(la.selectionKey) && isAway(lb.selectionKey));
+            pairNotices.push({
+              matchId,
+              matchLabel: ref.matchLabel,
+              legALabel: la.marketLabel,
+              legBLabel: lb.marketLabel,
+              correlation: sameDir ? 0.78 : -0.65,
+              jointProb: sameDir ? Math.min(la.modelProb, lb.modelProb) : Math.max(0, la.modelProb + lb.modelProb - 1),
+              independentProb: indep,
+              status: sameDir ? 'positive' : 'negative',
+              message: sameDir
+                ? 'Selecciones en la misma dirección del mismo partido: están altamente correlacionadas y la casa ajustará la cuota.'
+                : 'Rango intermedio (Middle) en el mismo partido: probabilidad conjunta muy reducida.',
+            });
+          }
         }
       }
     }
